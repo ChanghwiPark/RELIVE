@@ -52,6 +52,8 @@ export interface PhotoAnalysisResult {
 export interface AudioAnalysisResult {
   reply: string;
   aiSummary: string;
+  containsPersonVoice?: boolean;
+  autoPlayPreview?: boolean;
   snippetStartSec: number;
   snippetEndSec: number;
   snippetDescription: string;

@@ -3,8 +3,10 @@ import { Pause, Square } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { MemoryOrb } from '../types/memory';
 import type { ModalityConfig } from '../modalities/config';
-import { buildLightSceneSpec } from '../modalities/light';
+import { buildLightSceneSpec, resolveSceneTransitionType, type LightTransitionType } from '../modalities/light';
+import { ClosedEyeLightCanvas } from './ClosedEyeLightCanvas';
 import { findCommonSensoryBridge, translateOrbSensoryAtmosphere } from '../modalities/sensoryTranslation';
+import { buildApiHeaders } from '../modalities/config';
 import { soundscapeEngine } from '../modalities/soundscape';
 import { narrationEngine } from '../modalities/narration';
 import { hapticEngine } from '../modalities/haptic';
@@ -38,23 +40,14 @@ function withKoCopula(text: string): string {
   return batchim > 0 ? `${clean}이에요.` : `${clean}예요.`;
 }
 
-function withKoDirectionRo(text: string): string {
-  const clean = text.trim().replace(/[.?!…]+$/g, '');
-  if (!clean) return '';
-  const batchim = getLastHangulBatchim(clean);
-  // No batchim (0) or rieul batchim (8) takes "로"; all other batchims take "으로"
-  if (batchim <= 0 || batchim === 8) return `${clean}로`;
-  return `${clean}으로`;
-}
-
-function buildSceneNarration(params: {
+function buildStorylineFallback(params: {
   orb: MemoryOrb;
+  prevOrb: MemoryOrb | null;
   index: number;
   total: number;
-  hasBridge: boolean;
   locale: 'ko' | 'en';
 }): string {
-  const { orb, index, total, hasBridge, locale } = params;
+  const { orb, prevOrb, index, total, locale } = params;
   const isFirst = index === 0;
   const isLast = index === total - 1;
   const title = orb.title.trim();
@@ -70,41 +63,78 @@ function buildSceneNarration(params: {
     const header = period ? `${period}, ${title}` : title;
     const summaryPart = includeSummary ? ` ${summaryRaw.replace(/\.$/, '')}.` : '';
     if (isFirst && orb.valence === 'pain') {
-      return `First, ${header}. We will only pass through briefly.`;
+      return `First, we pass gently through what stayed closest—${header}. We will only stay here briefly.`;
     }
-    if (hasBridge) {
-      const tail = isLast && orb.valence === 'good' ? ' Linger for a moment in the warmth of that day.' : '';
-      return `Following the same sound back to ${header}.${summaryPart}${tail}`;
+    if (prevOrb?.valence === 'pain' && orb.valence === 'good') {
+      const tail = isLast ? ' Let yourself linger for a moment in the warmth of that day.' : '';
+      return `As that heavy moment fades behind us, a warmer day opens ahead—${header}.${summaryPart}${tail}`;
     }
-    if (isLast && orb.valence === 'good') {
-      return `${isFirst ? 'First, ' : 'Moving further back to '}${header}.${summaryPart} Linger for a moment in the warmth of that day.`;
+    if (isLast && orb.valence === 'good' && !isFirst) {
+      return `And resting quietly beneath all that time is ${header}.${summaryPart} Linger for a moment in the warmth of that day.`;
     }
-    return `${isFirst ? 'First, ' : 'Stepping earlier in time to '}${header}.${summaryPart}`;
+    if (isFirst) {
+      return `We begin with ${header}.${summaryPart}`;
+    }
+    return `Leaving that moment softly behind, the story turns toward ${header}.${summaryPart}`;
   }
 
-  // Korean calm editorial narration
+  // Korean natural emotional storyline (no forced "same sound" clichés)
   const header = period ? `${period}, ${title}` : title;
   const summaryPart = includeSummary ? ` ${withKoCopula(summaryRaw)}` : '';
 
   if (isFirst && orb.valence === 'pain') {
-    return `먼저, ${withKoCopula(header)} 잠시만 스쳐 지나갈게요.`;
+    return `먼저, 가장 가까이 남아 있던 시간부터 천천히 지나갈게요. ${withKoCopula(header)} 여기엔 오래 머물지 않고 잠시만 스쳐 지나갈게요.`;
   }
 
-  if (hasBridge) {
-    const tail = isLast && orb.valence === 'good' ? ' 좋았던 그때의 온도에 잠시 머물러 보세요.' : '';
-    return `같은 소리를 따라, ${withKoDirectionRo(header)} 거슬러 가요.${summaryPart}${tail}`;
+  if (prevOrb?.valence === 'pain' && orb.valence === 'good') {
+    const tail = isLast ? ' 좋았던 그때의 온도에 잠시 머물러 보세요.' : '';
+    return `무거웠던 시간이 서서히 멀어지고, 그 너머에 남아 있던 따뜻한 날이 다가와요. ${withKoCopula(header)}${summaryPart}${tail}`;
   }
 
-  if (isLast && orb.valence === 'good') {
-    const lead = isFirst ? '먼저, ' : '조금 더 앞선 시간, ';
-    return `${lead}${withKoCopula(header)}${summaryPart} 좋았던 그때의 온도에 잠시 머물러 보세요.`;
+  if (isLast && orb.valence === 'good' && !isFirst) {
+    return `그리고 그 시간들의 끝에는 아직도 온기가 남아 있는 순간이 있어요. ${withKoCopula(header)}${summaryPart} 좋았던 그때의 온도에 천천히 머물러 보세요.`;
   }
 
   if (isFirst) {
-    return `먼저, ${withKoCopula(header)}${summaryPart}`;
+    const tail = isLast ? ' 그때의 온도에 천천히 머물러 보세요.' : '';
+    return `먼저, ${withKoCopula(header)}${summaryPart}${tail}`;
   }
 
-  return `조금 더 앞선 시간으로 옮겨가요. ${withKoCopula(header)}${summaryPart}`;
+  return `그날의 여운을 지나, 또 다른 온기가 남아 있는 시간으로 이어져요. ${withKoCopula(header)}${summaryPart}`;
+}
+
+async function fetchJourneyStoryline(
+  queue: MemoryOrb[],
+  locale: 'ko' | 'en'
+): Promise<string[] | null> {
+  try {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 3400);
+    const res = await fetch('/api/journey-script', {
+      method: 'POST',
+      headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        locale,
+        orbs: queue.map((o) => ({
+          title: o.title,
+          periodLabel: o.periodLabel,
+          valence: o.valence,
+          summary: o.summary,
+          cues: o.cues.map((c) => ({ label: c.label, category: c.category })),
+        })),
+      }),
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { narrations?: string[] };
+    if (Array.isArray(data.narrations) && data.narrations.length === queue.length) {
+      return data.narrations;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export const JourneyStage: React.FC<JourneyStageProps> = ({
@@ -130,11 +160,10 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
   const [phase, setPhase] = useState<'intro' | 'memory' | 'silence' | 'room-return'>('intro');
   const [activeIndex, setActiveIndex] = useState(0);
   const [caption, setCaption] = useState('');
-  const [transitionHint, setTransitionHint] = useState('');
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
-  const [breathOpacity, setBreathOpacity] = useState(0.25);
+  const [lightTransitionType, setLightTransitionType] = useState<LightTransitionType>('mist-dissolve');
+  const [lightTransitionKey, setLightTransitionKey] = useState<string>('intro');
   const [pulseBoost, setPulseBoost] = useState(0);
-  const [fsNotice, setFsNotice] = useState(false);
 
   const cancelledRef = useRef(false);
   const pausedRef = useRef(isPaused);
@@ -161,9 +190,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
   useEffect(() => {
     const el = stageRef.current || document.documentElement;
     if (el.requestFullscreen && !document.fullscreenElement) {
-      el.requestFullscreen().catch(() => {
-        setFsNotice(true);
-      });
+      el.requestFullscreen().catch(() => {});
     }
 
     const onFullscreenChange = () => {
@@ -192,22 +219,6 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Continuous closed-eye breathing luminance animation
-  useEffect(() => {
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = (now: number) => {
-      const elapsedSec = (now - t0) / 1000;
-      const cycle = Math.max(3, lightSpec.breathCycleSec);
-      const wave = (Math.sin((elapsedSec * Math.PI * 2) / cycle - Math.PI / 2) + 1) / 2;
-      const val = lightSpec.minOpacity + (lightSpec.maxOpacity - lightSpec.minOpacity) * wave;
-      setBreathOpacity(Math.min(1, val + pulseBoost));
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [lightSpec.minOpacity, lightSpec.maxOpacity, lightSpec.breathCycleSec, pulseBoost]);
 
   // Voice safety listener ("멈춰"/"그만" -> ask stop; ignore reactions like "아…", "맞아")
   useEffect(() => {
@@ -308,7 +319,12 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
     const run = async () => {
       await soundscapeEngine.init(false);
 
-      // 1. Intro: "천천히 눈을 감아 주세요"
+      // 1. Intro: "천천히 눈을 감아 주세요" while crafting the cohesive storyline script in the background
+      const storylinePromise =
+        config.llm.provider !== 'demo-local'
+          ? fetchJourneyStoryline(reverseQueue, locale)
+          : Promise.resolve(null);
+
       setPhase('intro');
       setCaption(t.journey.closeEyesGuide);
       hapticEngine.trigger('slow-breath', config);
@@ -316,7 +332,9 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       if (!(await waitWhilePaused(2200))) return;
       setCaption('');
 
-      // 2. Walk backward through memories: recent pain (short, dim) -> earliest good (long, warm)
+      const aiStoryline = await storylinePromise;
+
+      // 2. Walk backward through memories along one cohesive emotional storyline
       for (let i = 0; i < reverseQueue.length; i++) {
         if (cancelledRef.current) return;
         const orb = reverseQueue[i];
@@ -326,20 +344,27 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
         const incomingBridge = prevOrb ? findCommonSensoryBridge(prevOrb, orb) : null;
 
+        setLightTransitionType(
+          resolveSceneTransitionType({
+            prevOrb,
+            nextOrb: orb,
+            phase: 'memory',
+            hasBridge: Boolean(incomingBridge),
+          })
+        );
+        setLightTransitionKey(`memory_${orb.id}_${i}`);
         setActiveIndex(i);
         setPhase('memory');
 
-        if (incomingBridge) {
-          setTransitionHint(`${t.journey.commonSenseTag}: ${incomingBridge.fromCue.label}`);
-        }
-
-        const sceneNarration = buildSceneNarration({
-          orb,
-          index: i,
-          total: reverseQueue.length,
-          hasBridge: Boolean(incomingBridge),
-          locale,
-        });
+        const sceneNarration =
+          (aiStoryline && aiStoryline[i]?.trim()) ||
+          buildStorylineFallback({
+            orb,
+            prevOrb,
+            index: i,
+            total: reverseQueue.length,
+            locale,
+          });
         setCaption(sceneNarration);
 
         // Open pre-entered channels & smoothly swell ambient soundscape concurrently beneath the scene voice narration
@@ -386,12 +411,11 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
         // Second portion before J-cut
         if (!(await waitWhilePaused(firstHalfMs))) return;
 
-        // Prepare transition to next (earlier) orb
+        // Prepare smooth sonic transition to the next chapter in the storyline
         if (nextOrb) {
           const outgoingBridge = findCommonSensoryBridge(orb, nextOrb);
           if (!outgoingBridge) {
-            // J-cut: next memory's sound enters quietly from afar & muffled while current scene starts muffling
-            setTransitionHint(t.journey.jCutTag);
+            // Subtle J-cut: next memory's atmosphere drifts in softly from afar
             hapticEngine.trigger('transition', config);
             await soundscapeEngine.transitionToOrb(nextOrb, config, {
               isJCutPreEntry: true,
@@ -399,12 +423,9 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
             });
             if (!(await waitWhilePaused(jCutSec * 1000))) return;
           } else {
-            // Common-sense bridge: gentle pause before surrounding sounds shift
-            setTransitionHint(`${t.journey.commonSenseTag}: ${outgoingBridge.fromCue.label}`);
             hapticEngine.trigger('transition', config);
-            if (!(await waitWhilePaused(1800))) return;
+            if (!(await waitWhilePaused(1600))) return;
           }
-          setTransitionHint('');
         }
       }
 
@@ -414,9 +435,13 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       await soundscapeEngine.fadeOutLayersSequentially(1.7);
       setCaption('');
 
+      setLightTransitionType('mist-dissolve');
+      setLightTransitionKey('silence');
       setPhase('silence');
       if (!(await waitWhilePaused(Math.max(2000, config.soundscape.silenceGapSec * 1000)))) return;
 
+      setLightTransitionType('room-open');
+      setLightTransitionKey('room-return');
       setPhase('room-return');
       setCaption(t.journey.roomFadeIn);
       await soundscapeEngine.fadeInRoomAmbience(config, 2.8);
@@ -449,19 +474,19 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
     <div
       ref={stageRef}
       className="journey-stage"
-      style={{ background: lightSpec.backgroundCss }}
+      style={{ background: '#090908' }}
     >
-      {/* Closed-eye breathing light wash filling 100% of the laptop display */}
-      <div
-        className="journey-breath-glow"
-        style={{
-          background: lightSpec.breathGlowCss,
-          opacity: breathOpacity,
-        }}
+      {/* Full-bleed 60fps Closed-Eye Ganzfeld + Komorebi Drift + Sound-Coupled Light Engine */}
+      <ClosedEyeLightCanvas
+        spec={lightSpec}
+        transitionType={lightTransitionType}
+        transitionKey={lightTransitionKey}
+        pulseBoost={pulseBoost}
+        paused={isPaused || confirmStopOpen}
       />
 
       {/* Subtle film grain for organic light feel */}
-      <div className="grain-layer" style={{ opacity: config.visual.grainOpacity * 0.7 }} />
+      <div className="grain-layer" style={{ zIndex: 122, opacity: config.visual.grainOpacity * 0.55 }} />
 
       {/* Always-visible minimal safety controls in top right */}
       <div
@@ -537,10 +562,9 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
             ? t.journey.phaseLabelGood
             : t.stages.journey}
         </div>
-        {transitionHint && <div style={{ fontSize: '11px', opacity: 0.78 }}>{transitionHint}</div>}
       </div>
 
-      {/* Center soft luminous orb & minimal poetic voice subtitle */}
+      {/* Center pure atmospheric light field & minimal poetic voice subtitle */}
       <div
         style={{
           position: 'relative',
@@ -548,39 +572,46 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: '34px',
+          gap: '16px',
           pointerEvents: 'none',
-          padding: '0 40px',
+          padding: '0 48px',
+          maxWidth: '820px',
           textAlign: 'center',
         }}
       >
         <div
-          style={{
-            width: '320px',
-            height: '140px',
-            filter: 'url(#motion-blur-strong)',
-            background:
-              activeOrb?.valence === 'pain'
-                ? 'linear-gradient(90deg, transparent, rgba(164, 184, 194, 0.52) 50%, transparent)'
-                : 'linear-gradient(90deg, transparent, rgba(235, 198, 146, 0.85) 50%, transparent)',
-            animation: 'pulseOrb 7.5s ease-in-out infinite',
-            transition: 'all 2.2s ease',
-            opacity: phase === 'silence' ? 0.24 : 0.86,
-          }}
-        />
-
-        <div
           className="serif-italic"
           style={{
             fontSize: 'clamp(24px, 2.8vw, 34px)',
+            lineHeight: 1.5,
             minHeight: '46px',
-            color: phase === 'room-return' ? '#2a2a2c' : '#ffffff',
-            textShadow: phase === 'room-return' ? 'none' : '0 2px 24px rgba(0,0,0,0.22)',
+            wordBreak: 'keep-all',
+            color: phase === 'room-return' ? '#2a2a2c' : '#fffdf8',
+            textShadow:
+              phase === 'room-return'
+                ? 'none'
+                : '0 2px 26px rgba(24, 14, 6, 0.42), 0 1px 10px rgba(0, 0, 0, 0.28)',
             transition: 'color 1.5s ease',
           }}
         >
           {caption}
         </div>
+
+        {phase === 'intro' && (
+          <div
+            className="fade-in-blur"
+            style={{
+              fontSize: '12.5px',
+              letterSpacing: '0.02em',
+              color: 'rgba(255, 244, 224, 0.74)',
+              textShadow: '0 1px 12px rgba(0, 0, 0, 0.35)',
+            }}
+          >
+            {locale === 'ko'
+              ? '화면 밝기를 높여 두시면 눈을 감고도 빛의 온도가 더 잘 느껴져요'
+              : 'Raise your screen brightness to feel the warmth of the light through closed eyes'}
+          </div>
+        )}
       </div>
 
       {/* Bottom Whisper Hint */}
@@ -597,7 +628,6 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
           pointerEvents: 'none',
         }}
       >
-        {fsNotice ? `${t.journey.fullscreenFailed} · ` : ''}
         {t.safety.escHint}
       </div>
 

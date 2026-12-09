@@ -214,19 +214,19 @@ export function translateOrbSensoryAtmosphere(orb: MemoryOrb): TranslatedAtmosph
 export function inferSoundKeyFromText(text: string): string | undefined {
   const t = text.toLowerCase();
   if (/비|빗소리|소나기|장마|우산|rain|drizzle/.test(t)) return 'rain';
-  if (/카페|커피|머신|웅성|접시|잔|cafe|coffee/.test(t)) return 'cafe';
-  if (/바람|강바람|산들바람|wind|breeze/.test(t)) return 'wind';
+  if (/카페|커피|머신|웅성|접시|잔|그릇|식당|사람들|시끌|주방|요리|cafe|coffee|restaurant/.test(t)) return 'cafe';
+  if (/바람|강바람|산들바람|나뭇잎|wind|breeze/.test(t)) return 'wind';
   if (/매미|풀벌레|귀뚜라미|벌레|cicada|cricket/.test(t)) return 'cicada';
-  if (/파도|바다|해변|물결|ocean|wave|sea/.test(t)) return 'ocean';
+  if (/파도|바다|해변|물결|물소리|계곡|강물|시냇물|ocean|wave|sea|water/.test(t)) return 'ocean';
   if (/지하철|전철|기차|열차|철로|subway|train/.test(t)) return 'subway';
-  if (/차 소리|도로|버스|신호등|거리|traffic|street|car/.test(t)) return 'traffic';
+  if (/차 소리|자동차|차량|경적|도로|버스|신호등|거리|길거리|시내|traffic|street|car/.test(t)) return 'traffic';
   if (/시계|초침|똑딱|clock|tick/.test(t)) return 'clock';
-  if (/발소리|발걸음|걷|걸음|footstep|walk/.test(t)) return 'footsteps';
+  if (/발소리|발걸음|걷|걸음|눈 밟|사각|footstep|walk/.test(t)) return 'footsteps';
   if (/새소리|새가|지저|bird|chirp/.test(t)) return 'birds';
   if (/선풍기|에어컨|환풍기|fan|hum/.test(t)) return 'fan';
   if (/모닥불|장작|벽난로|타닥|fire/.test(t)) return 'fireplace';
-  if (/음악|노래|기타|피아노|멜로디|라디오|music|piano|radio/.test(t)) return 'chime';
-  if (/침묵|조용|정적|방 안|숨|silence|quiet|room/.test(t)) return 'room';
+  if (/음악|노래|기타|피아노|멜로디|선율|재즈|클래식|라디오|bgm|music|piano|guitar|radio|song/.test(t)) return 'chime';
+  if (/침묵|조용|정적|방 안|숨|공기|silence|quiet|room/.test(t)) return 'room';
   return undefined;
 }
 

@@ -69,6 +69,8 @@ const ELEVENLABS_SFX_PROMPTS: Record<string, string> = {
 class SoundscapeEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterAnalyser: AnalyserNode | null = null;
+  private masterTimeBuf: Uint8Array<ArrayBuffer> | null = null;
   private whiteNoiseBuf: AudioBuffer | null = null;
   private pinkNoiseBuf: AudioBuffer | null = null;
   private micStream: MediaStream | null = null;
@@ -89,6 +91,11 @@ class SoundscapeEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.85;
       this.masterGain.connect(this.ctx.destination);
+      this.masterAnalyser = this.ctx.createAnalyser();
+      this.masterAnalyser.fftSize = 256;
+      this.masterAnalyser.smoothingTimeConstant = 0.82;
+      this.masterGain.connect(this.masterAnalyser);
+      this.masterTimeBuf = new Uint8Array(new ArrayBuffer(this.masterAnalyser.fftSize));
       this.buildNoiseBuffers();
       hapticEngine.attachAudioContext(this.ctx);
     }
@@ -117,6 +124,23 @@ class SoundscapeEngine {
 
   getAudioContext(): AudioContext | null {
     return this.ctx;
+  }
+
+  /**
+   * Returns real-time normalized soundscape energy (0..1) for Sound-Coupled Closed-Eye Light.
+   */
+  getLiveAmplitude(): number {
+    if (!this.masterAnalyser || !this.masterTimeBuf || !this.ctx || this.ctx.state !== 'running') {
+      return 0;
+    }
+    this.masterAnalyser.getByteTimeDomainData(this.masterTimeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.masterTimeBuf.length; i++) {
+      const v = (this.masterTimeBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / this.masterTimeBuf.length);
+    return Math.min(1, rms * 5.2);
   }
 
   getMicStream(): MediaStream | null {
@@ -369,17 +393,17 @@ class SoundscapeEngine {
           const o = ctx.createOscillator();
           const cg = ctx.createGain();
           o.type = 'sine';
-          o.frequency.value = 2600 + Math.random() * 900;
+          o.frequency.value = 2500 + Math.random() * 800;
           cg.gain.setValueAtTime(0.0001, now);
-          cg.gain.linearRampToValueAtTime(0.022, now + 0.008);
-          cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+          cg.gain.linearRampToValueAtTime(0.095, now + 0.008);
+          cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
           o.connect(cg);
           cg.connect(destination);
           o.start(now);
-          o.stop(now + 0.26);
-          timers.push(window.setTimeout(clink, 3400 + Math.random() * 5500));
+          o.stop(now + 0.3);
+          timers.push(window.setTimeout(clink, 1700 + Math.random() * 2400));
         };
-        timers.push(window.setTimeout(clink, 2200));
+        timers.push(window.setTimeout(clink, 650));
         break;
       }
 
@@ -481,18 +505,18 @@ class SoundscapeEngine {
           const o = ctx.createOscillator();
           const g = ctx.createGain();
           o.type = 'triangle';
-          o.frequency.value = tick ? 1150 : 880;
+          o.frequency.value = tick ? 1180 : 900;
           tick = !tick;
           g.gain.setValueAtTime(0.0001, now);
-          g.gain.linearRampToValueAtTime(0.06, now + 0.004);
-          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+          g.gain.linearRampToValueAtTime(0.22, now + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
           o.connect(g);
           g.connect(destination);
           o.start(now);
-          o.stop(now + 0.05);
+          o.stop(now + 0.06);
           timers.push(window.setTimeout(loop, 1000));
         };
-        loop();
+        timers.push(window.setTimeout(loop, 120));
         break;
       }
 
@@ -502,20 +526,20 @@ class SoundscapeEngine {
           const o = ctx.createOscillator();
           const g = ctx.createGain();
           o.type = 'sine';
-          const base = 2400 + Math.random() * 1100;
+          const base = 2300 + Math.random() * 1100;
           o.frequency.setValueAtTime(base, now);
-          o.frequency.exponentialRampToValueAtTime(base * 1.25, now + 0.08);
-          o.frequency.exponentialRampToValueAtTime(base * 0.92, now + 0.18);
+          o.frequency.exponentialRampToValueAtTime(base * 1.28, now + 0.08);
+          o.frequency.exponentialRampToValueAtTime(base * 0.9, now + 0.19);
           g.gain.setValueAtTime(0.0001, now);
-          g.gain.linearRampToValueAtTime(0.03, now + 0.04);
-          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+          g.gain.linearRampToValueAtTime(0.13, now + 0.035);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
           o.connect(g);
           g.connect(destination);
           o.start(now);
-          o.stop(now + 0.24);
-          timers.push(window.setTimeout(chirp, 2400 + Math.random() * 4800));
+          o.stop(now + 0.25);
+          timers.push(window.setTimeout(chirp, 950 + Math.random() * 1700));
         };
-        timers.push(window.setTimeout(chirp, 900));
+        timers.push(window.setTimeout(chirp, 240));
         break;
       }
 
@@ -574,24 +598,39 @@ class SoundscapeEngine {
       }
 
       case 'chime': {
-        // Very subtle, warm harmonic resonance (non-melodic, atmospheric)
-        const freqs = [261.63, 329.63, 392.0];
-        freqs.forEach((f, idx) => {
-          const o = ctx.createOscillator();
-          o.type = 'sine';
-          o.frequency.value = f;
+        // Warm, clearly audible distant felt-piano / Rhodes nostalgic harmonic notes
+        const chord = [261.63, 329.63, 392.0, 493.88, 587.33]; // Cmaj9
+        let stepIdx = 0;
+        const playWarmNote = () => {
+          const now = ctx.currentTime;
+          const f = chord[stepIdx % chord.length];
+          stepIdx++;
+          const o1 = ctx.createOscillator();
+          const o2 = ctx.createOscillator();
           const g = ctx.createGain();
-          g.gain.value = 0.018 / (idx + 1);
-          makeLfo(0.09 + idx * 0.04, 0.008, g.gain);
-          o.connect(g);
+          o1.type = 'sine';
+          o2.type = 'triangle';
+          o1.frequency.value = f;
+          o2.frequency.value = f * 2;
+          const g2 = ctx.createGain();
+          g2.gain.value = 0.14;
+
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.18, now + 0.06);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 2.4);
+
+          o1.connect(g);
+          o2.connect(g2);
+          g2.connect(g);
           g.connect(destination);
-          o.start();
-          stops.push(() => {
-            try {
-              o.stop();
-            } catch {}
-          });
-        });
+
+          o1.start(now);
+          o2.start(now);
+          o1.stop(now + 2.5);
+          o2.stop(now + 2.5);
+          timers.push(window.setTimeout(playWarmNote, 760));
+        };
+        timers.push(window.setTimeout(playWarmNote, 120));
         break;
       }
 
@@ -1050,8 +1089,8 @@ class SoundscapeEngine {
   }
 
   /**
-   * Subtle, warm analog ambient bed during Stage 1 & 2 recall so the space never feels starkly silent.
-   * Stays low-passed (<400Hz) so it feels warm and dreamy without ever triggering mic VAD.
+   * Crystal-clean, zero-noise ambient harmonic pad during Stage 1 & 2 recall.
+   * Uses pure breathing sine harmonics (no pink/white noise) so the space feels warm, calm, and spotless.
    */
   async startWorkspaceBed(fadeSec = 2.8) {
     if (this.workspaceBed) return;
@@ -1067,80 +1106,55 @@ class SoundscapeEngine {
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 340;
-    lp.Q.value = 0.7;
+    lp.frequency.value = 520;
+    lp.Q.value = 0.5;
     lp.connect(masterBedGain);
 
     const stops: (() => void)[] = [];
 
-    // Slow breathing filter LFO (16s cycle)
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    lfo.type = 'sine';
-    lfo.frequency.value = 0.062;
-    lfoGain.gain.value = 75;
-    lfo.connect(lfoGain);
-    lfoGain.connect(lp.frequency);
-    lfo.start();
-    stops.push(() => {
-      try {
-        lfo.stop();
-        lfo.disconnect();
-        lfoGain.disconnect();
-      } catch {}
-    });
-
-    // Warm wistful Dmaj9 harmonic pad (D2, A2, E3, F#3) with gentle micro-detune
+    // Pure silky sine voices (warm open Dmaj9 felt-pad voicing — zero hiss, zero buzz)
     const notes = [
-      { freq: 73.42, gain: 0.28, type: 'sine' as OscillatorType },
-      { freq: 110.0, gain: 0.22, type: 'triangle' as OscillatorType },
-      { freq: 164.81, gain: 0.14, type: 'sine' as OscillatorType },
-      { freq: 185.0, gain: 0.09, type: 'sine' as OscillatorType },
+      { freq: 73.42, gain: 0.2, detune: -2, lfoHz: 0.05 }, // D2 gentle foundation
+      { freq: 146.83, gain: 0.24, detune: 2, lfoHz: 0.068 }, // D3 warm root
+      { freq: 220.0, gain: 0.18, detune: -3, lfoHz: 0.082 }, // A3 open fifth
+      { freq: 329.63, gain: 0.09, detune: 3, lfoHz: 0.043 }, // E4 airy ninth
+      { freq: 369.99, gain: 0.055, detune: -1.5, lfoHz: 0.061 }, // F#4 soft shimmer
     ];
-    notes.forEach((n, idx) => {
+
+    notes.forEach((n) => {
       const osc = ctx.createOscillator();
       const og = ctx.createGain();
-      osc.type = n.type;
+      osc.type = 'sine';
       osc.frequency.value = n.freq;
-      osc.detune.value = (idx % 2 === 0 ? -1 : 1) * (3 + idx * 1.5);
+      osc.detune.value = n.detune;
       og.gain.value = n.gain;
+
+      // Independent slow breathing shimmer per voice so it never feels static
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.value = n.lfoHz;
+      lfoGain.gain.value = n.gain * 0.28;
+      lfo.connect(lfoGain);
+      lfoGain.connect(og.gain);
+      lfo.start();
+
       osc.connect(og);
       og.connect(lp);
       osc.start();
       stops.push(() => {
         try {
           osc.stop();
+          lfo.stop();
           osc.disconnect();
+          lfo.disconnect();
+          lfoGain.disconnect();
           og.disconnect();
         } catch {}
       });
     });
 
-    // Whisper-soft warm analog tape/room air layer
-    if (this.pinkNoiseBuf) {
-      const air = ctx.createBufferSource();
-      air.buffer = this.pinkNoiseBuf;
-      air.loop = true;
-      const airLp = ctx.createBiquadFilter();
-      airLp.type = 'lowpass';
-      airLp.frequency.value = 260;
-      const airGain = ctx.createGain();
-      airGain.gain.value = 0.18;
-      air.connect(airLp);
-      airLp.connect(airGain);
-      airGain.connect(masterBedGain);
-      air.start();
-      stops.push(() => {
-        try {
-          air.stop();
-          air.disconnect();
-          airLp.disconnect();
-          airGain.disconnect();
-        } catch {}
-      });
-    }
-
-    const baseGain = 0.17;
+    const baseGain = 0.13;
     this.workspaceBed = {
       gain: masterBedGain,
       baseGain,

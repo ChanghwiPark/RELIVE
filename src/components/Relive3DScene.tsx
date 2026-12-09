@@ -38,6 +38,7 @@ interface Relive3DSceneProps {
   painDisposition: PainDisposition;
   reviewSettled: boolean;
   abstractGenEnabled: boolean;
+  isWaiting?: boolean;
   onProjectFrame?: (projected: Record<string, Projected3DOrb>) => void;
 }
 
@@ -122,7 +123,7 @@ void main() {
 }
 `;
 
-// 2. Volumetric Sunlit Air Dust Motes Shader
+// 2. Volumetric Sunlit Air Dust Motes Shader (with Spatial Convergence & Breathing during Waiting)
 const DUST_VERT = `
 attribute float aSize;
 attribute float aPhase;
@@ -130,6 +131,8 @@ varying float vAlpha;
 varying float vWarmth;
 uniform float uTime;
 uniform float uPixelRatio;
+uniform float uWaiting;
+uniform vec3 uGatherTarget;
 
 void main() {
   vec3 pos = position;
@@ -138,15 +141,36 @@ void main() {
   pos.y += cos(t * 0.55 + aPhase * 1.3) * 0.22;
   pos.z += sin(t * 0.45 + aPhase * 0.7) * 0.28;
 
+  // Spatial convergence & serene inhale/exhale breathing while AI is listening/thinking
+  float breath = 0.5 + 0.5 * sin(uTime * 2.2 + aPhase * 0.42);
+  if (uWaiting > 0.001) {
+    vec3 toP = pos - uGatherTarget;
+    float radialShell = 0.34 + 0.28 * fract(aPhase * 2.31) - 0.075 * breath;
+    vec3 contracted = toP * mix(1.0, radialShell, uWaiting);
+    float swirlDir = mix(-1.0, 1.0, step(0.5, fract(aPhase * 5.13)));
+    float swirlAngle = uWaiting * (0.48 + 0.42 * fract(aPhase * 1.73)) * sin(uTime * 0.58 + aPhase)
+      + uWaiting * uTime * 0.24 * swirlDir;
+    float cs = cos(swirlAngle);
+    float sn = sin(swirlAngle);
+    vec3 swirled = vec3(
+      contracted.x * cs - contracted.z * sn,
+      contracted.y * (1.0 - uWaiting * 0.24) + sin(uTime * 1.5 + aPhase * 2.1) * 0.14 * uWaiting,
+      contracted.x * sn + contracted.z * cs
+    );
+    pos = mix(pos, uGatherTarget + swirled, uWaiting);
+  }
+
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.0, -mvPosition.z);
-  gl_PointSize = clamp((aSize * uPixelRatio * 26.0) / dist, 1.5, 22.0);
+  float sizeBoost = 1.0 + uWaiting * (0.42 + 0.22 * breath);
+  gl_PointSize = clamp((aSize * sizeBoost * uPixelRatio * 26.0) / dist, 1.5, 28.0);
 
-  float twinkle = 0.45 + 0.55 * sin(uTime * 0.9 + aPhase * 4.0);
+  float twinkle = 0.45 + 0.55 * sin(uTime * (0.9 + uWaiting * 1.05) + aPhase * 4.0);
   float nearFade = smoothstep(0.9, 3.2, dist);
   float farFade = 1.0 - smoothstep(11.0, 22.0, dist);
-  vAlpha = twinkle * nearFade * farFade * 0.46;
-  vWarmth = fract(aPhase * 3.17);
+  float baseAlpha = 0.46 + uWaiting * (0.44 + 0.18 * breath);
+  vAlpha = twinkle * nearFade * farFade * baseAlpha;
+  vWarmth = mix(fract(aPhase * 3.17), 0.94, uWaiting * 0.72);
 
   gl_Position = projectionMatrix * mvPosition;
 }
@@ -290,6 +314,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
   painDisposition,
   reviewSettled,
   abstractGenEnabled,
+  isWaiting = false,
   onProjectFrame,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -305,6 +330,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
     painDisposition,
     reviewSettled,
     abstractGenEnabled,
+    isWaiting,
     onProjectFrame,
   });
   stateRef.current = {
@@ -318,6 +344,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
     painDisposition,
     reviewSettled,
     abstractGenEnabled,
+    isWaiting,
     onProjectFrame,
   };
 
@@ -419,8 +446,10 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
       uniforms: {
         uTime: { value: 0 },
         uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.75) },
-        uWarmColor: { value: new THREE.Color('#f0d8b2') },
-        uCoolColor: { value: new THREE.Color('#cfd6d2') },
+        uWaiting: { value: 0 },
+        uGatherTarget: { value: new THREE.Vector3(0, 0.25, 0.8) },
+        uWarmColor: { value: new THREE.Color('#f4dcb5') },
+        uCoolColor: { value: new THREE.Color('#d4dbd7') },
       },
     });
     const dustPoints = new THREE.Points(dustGeo, dustMat);
@@ -563,12 +592,21 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
 
     let rafId = 0;
     const clock = new THREE.Clock();
+    let waitSmooth = 0;
+    const gatherTargetSmooth = new THREE.Vector3(0, 0.25, 0.8);
+    const desiredGatherTarget = new THREE.Vector3(0, 0.25, 0.8);
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(0.04, clock.getDelta());
       const elapsed = clock.elapsedTime;
       const st = stateRef.current;
+
+      // Smoothly ramp spatial waiting breath (0..1)
+      const waitTarget = st.isWaiting ? 1 : 0;
+      const waitK = st.isWaiting ? 1 - Math.exp(-dt * 3.8) : 1 - Math.exp(-dt * 2.4);
+      waitSmooth += (waitTarget - waitSmooth) * waitK;
+      const waitBreathWave = Math.sin(elapsed * 2.2);
 
       // 1. Lerp Scene Background, Fog, and Architectural Curtain Colors
       targetBg.set(st.palette.bot);
@@ -728,6 +766,17 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
           scaleH *= 1.1;
         }
 
+        // Subtle sympathetic breath on the focused (or newest) memory node while AI is thinking
+        if (
+          st.screen === 'workspace' &&
+          waitSmooth > 0.01 &&
+          (isSelected || (!st.focusedOrbId && idx === count - 1))
+        ) {
+          const pulse = 1 + waitSmooth * 0.038 * waitBreathWave;
+          scaleW *= pulse;
+          scaleH *= pulse;
+        }
+
         entry.anchorPos.set(ax, ay, az);
         entry.targetScale.set(scaleW, scaleH, 1);
         entry.targetValence = isGood ? 1.0 : 0.0;
@@ -855,21 +904,42 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
       ambientEntry.group.visible = showAmbient;
       if (showAmbient) {
         const isStart = st.screen === 'start';
+        const ambientPulse = !isStart ? 1 + waitSmooth * 0.055 * waitBreathWave : 1;
         ambientEntry.anchorPos.set(isStart ? 2.55 : 0.0, isStart ? 0.65 : 0.25, isStart ? 1.1 : 0.8);
-        ambientEntry.targetScale.set(isStart ? 3.8 : 3.2, isStart ? 2.3 : 2.5, 1);
+        ambientEntry.targetScale.set(
+          (isStart ? 3.8 : 3.2) * ambientPulse,
+          (isStart ? 2.3 : 2.5) * ambientPulse,
+          1
+        );
         ambientEntry.group.position.lerp(ambientEntry.anchorPos, lerpK);
         ambientEntry.group.scale.lerp(ambientEntry.targetScale, lerpK);
         ambientEntry.group.lookAt(camera.position);
 
         for (const mat of [ambientEntry.backMat, ambientEntry.frontMat]) {
           mat.uniforms.uTime.value = elapsed;
-          mat.uniforms.uValence.value = isStart ? 0.88 : 0.62;
-          mat.uniforms.uFocus.value = 0.25;
-          mat.uniforms.uSensory.value = isStart ? 0.82 : 0.35;
-          mat.uniforms.uOpacity.value += ((isStart ? 0.92 : 0.58) - mat.uniforms.uOpacity.value) * lerpK;
+          mat.uniforms.uValence.value = isStart ? 0.88 : 0.62 + waitSmooth * 0.16;
+          mat.uniforms.uFocus.value = isStart ? 0.25 : 0.25 + waitSmooth * (0.28 + 0.1 * waitBreathWave);
+          mat.uniforms.uSensory.value = isStart ? 0.82 : 0.35 + waitSmooth * 0.22;
+          const targetAmbientOp = isStart
+            ? 0.92
+            : 0.58 + waitSmooth * (0.2 + 0.08 * waitBreathWave);
+          mat.uniforms.uOpacity.value += (targetAmbientOp - mat.uniforms.uOpacity.value) * lerpK;
           mat.uniforms.uHasPhoto.value = 0.0;
         }
       }
+
+      // Update 3D Dust Spatial Convergence target (focused memory, or newest memory, or ambient center)
+      const gatherEntry =
+        (st.focusedOrbId ? memoryEntries.get(st.focusedOrbId) : null) ||
+        (sortedOrbs.length > 0 ? memoryEntries.get(sortedOrbs[sortedOrbs.length - 1].id) : null);
+      if (gatherEntry && st.screen === 'workspace') {
+        desiredGatherTarget.copy(gatherEntry.group.position);
+      } else {
+        desiredGatherTarget.set(0.0, 0.25, 0.8);
+      }
+      gatherTargetSmooth.lerp(desiredGatherTarget, 1 - Math.exp(-dt * 4.2));
+      dustMat.uniforms.uWaiting.value = waitSmooth;
+      (dustMat.uniforms.uGatherTarget.value as THREE.Vector3).copy(gatherTargetSmooth);
 
       // 4. True 3D Camera Motion (User Orbit + Scroll Zoom + Mouse Parallax + Focus Dolly + 3D Dive!)
       mouseSmooth.x += (mouseTarget.x - mouseSmooth.x) * (1 - Math.exp(-dt * 2.8));

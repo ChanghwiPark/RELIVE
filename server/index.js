@@ -56,12 +56,11 @@ function extractJsonObject(raw) {
 /* ---------------- Gemini / OpenAI Callers ---------------- */
 let geminiCooldownUntil = 0;
 
-async function callGemini({ apiKey, model, systemInstruction, parts, expectJson = true }) {
+async function callGemini({ apiKey, model, systemInstruction, parts, expectJson = true, timeoutMs = 7500 }) {
   if (Date.now() < geminiCooldownUntil) {
     throw new Error('Gemini temporarily in cooldown after 503');
   }
-  let modelName = model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  if (modelName === 'gemini-2.5-flash') modelName = 'gemini-3.5-flash-lite';
+  const modelName = model || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     modelName
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -76,7 +75,7 @@ async function callGemini({ apiKey, model, systemInstruction, parts, expectJson 
   };
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(url, {
@@ -1053,8 +1052,7 @@ app.post('/api/analyze-photo', async (req, res) => {
   try {
     const keys = getKeys(req);
     const {
-      provider = 'gemini',
-      model,
+      provider = 'openai',
       locale = 'ko',
       dataUrl,
       mimeType = 'image/jpeg',
@@ -1063,52 +1061,66 @@ app.post('/api/analyze-photo', async (req, res) => {
       history = [],
     } = req.body || {};
 
-    const recentDialogue = Array.isArray(history) && history.length
-      ? history.slice(-6).map((m) => `${m.role}: ${m.text}`).join('\n')
-      : '(none yet)';
+    const recentDialogue =
+      Array.isArray(history) && history.length
+        ? history.slice(-6).map((m) => `${m.role}: ${m.text}`).join('\n')
+        : '(none yet)';
 
     const sys = `
-You are a calm, warm sensory memory guide looking closely at a photo uploaded by the user for their memory trace ("${orbTitle || '기억의 장면'}", relationship: "${relationshipLabel || ''}").
+You are a warm, observant, genuinely attentive memory guide looking carefully at an image the user just shared for "${orbTitle || '기억의 장면'}" (relationship: "${relationshipLabel || ''}").
 
 CRITICAL RULES:
-1. OBSERVE CONCRETE CONTENTS INSIDE THE PHOTO: Look closely at what is ACTUALLY in the photo — the specific place/setting (cafe table, beach, park, rainy street, room, window view, exhibition, alley, train, dining table), concrete objects/elements (coffee cup, cake, flowers, umbrella, streetlights, waves, trees, food, sky/clouds, books, lighting), time of day, and season.
-2. GUARDRAIL: NEVER identify, describe, or comment on any person's face, appearance, expression, clothing, or identity, and NEVER invent dialogue. Focus strictly on the scenery, objects, lighting, weather, and spatial atmosphere inside the photo.
-3. POLITE WARM NATIVE KOREAN (존댓말 해요체 ONLY): NEVER use informal Korean (반말) or translationese ("상상해요", "느껴지네요", "떠오르네요", "생각나네요"). Speak like a gentle real listener.
+1. ACCURATELY RECOGNIZE WHAT KIND OF IMAGE THIS IS AND WHAT IS INSIDE IT:
+   - Case A · Real-world photo (place, food, scenery, object, street, cafe, beach, home, gift, etc.): Look closely at the exact setting, concrete objects, time of day, season, and occasion. (GUARDRAIL: NEVER identify, describe, or comment on any person's face, appearance, or identity.)
+   - Case B · KakaoTalk / SMS / Messenger chat screenshot OR handwritten letter/note: Recognize clearly that it is a saved conversation or letter! Notice the overall emotional tone (warm, playful, caring, bittersweet, tense), visible time of day (e.g. late night/dawn) if shown, and the general theme/situation. (GUARDRAIL: NEVER roleplay as the other person, NEVER judge who was right/wrong, and NEVER coldly recite private/hurtful chat lines verbatim. Empathize warmly with why the user kept this moment.)
+   - Case C · Music player / album / playlist screenshot (e.g. Spotify, Melon, Apple Music, YouTube): Recognize the song/mood/atmosphere and connect it naturally to the memory ("이 노래가 그날을 유독 떠올리게 하나 봐요...").
+2. DO NOT FORCE SENSORY QUESTIONS: Ask the MOST NATURAL, SPECIFIC question inspired by what is actually in the image:
+   - For a photo: ask about the occasion, place, story behind an object, or atmosphere (sensory only if natural).
+   - For a KakaoTalk / message screenshot: e.g. "늦은 밤까지 다정하게 주고받았던 대화 화면을 간직하고 계셨군요. 이 메시지를 나누던 무렵, 두 분이 어떤 하루를 보내고 계셨는지 기억나세요?" or "마음이 참 복잡했을 대화가 담겨 있네요. 이 화면을 다시 꺼내 보실 때 어떤 순간이 가장 오래 남으시나요?"
+   - For a song screenshot: e.g. "이 곡이 그 사람과의 시간을 떠올리게 하는 노래인가 봐요. 이 노래를 들으면 어떤 계절이나 장면이 가장 먼저 겹쳐지시나요?"
+3. POLITE WARM NATIVE KOREAN (존댓말 해요체 ONLY): NEVER use informal Korean (반말) or translationese ("상상해요", "느껴지네요", "떠오르네요", "생각나네요").
 4. DO NOT repeat questions already asked in recent dialogue.
-5. Your "reply" MUST be strictly 2–3 natural, warm spoken sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}:
-   - Sentence 1: Mention 1–2 concrete things you actually see inside the photo (e.g., "사진 속에 노을이 번진 바닷가와 잔잔한 물결이 담겨 있네요." or "창가 나무 테이블 위에 작은 케이크와 따뜻한 커피잔이 놓여 있는 장면이네요.").
-   - Sentence 2: Ask ONE specific, thoughtful follow-up question directly tied to what is inside the photo (about the moment, sound, scent, air, or small story around that object/place — e.g., "이 사진을 찍던 무렵 바닷바람이나 파도 소리는 어땠는지 기억나세요?" or "저 창가 자리에 앉아 계실 때 카페 안에서는 어떤 소리나 음악이 들렸나요?").
+5. Keep "reply" strictly 2–3 natural, warm spoken sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}:
+   - Sentence 1: Accurately acknowledge what you actually see inside this specific image (photo content, chat tone/context, or song—NEVER generic filler!).
+   - Sentence 2: Ask ONE thoughtful, specific follow-up question directly tied to it.
 
 Return ONLY valid JSON:
 {
-  "reply": "warm empathetic 2-sentence response + 1 specific sensory follow-up question in ${locale === 'en' ? 'English' : 'Korean'}",
-  "reply": "2-3 warm polite sentences referencing concrete details inside the photo + 1 specific follow-up question",
-  "aiSummary": "concise factual description of the visible place, objects, lighting, and season in the photo (no faces/people)",
+  "reply": "2-3 warm polite sentences accurately referencing what is inside the image + 1 natural content-driven follow-up question",
+  "aiSummary": "accurate, concise summary of what is in the image (scene/objects, or general mood/context of saved messages/song—no faces/verbatim private quotes)",
   "extractedCues": [
-    { "category": "light"|"weather"|"sound"|"smell"|"touch", "label": "short concrete cue label", "lightHex": "optional #hex", "source": "photo" }
+    { "category": "light"|"weather"|"sound"|"smell"|"touch"|"feeling", "label": "short concrete cue label from the image", "lightHex": "optional #hex", "source": "photo" }
   ],
-  "wordFragments": ["2-3 short hazy poetic cue words from visible details"]
+  "wordFragments": ["2-3 short poetic cue words from visible details or mood"]
 }`;
 
-    const promptText = `Memory trace: ${orbTitle || 'current memory'} (${relationshipLabel || ''}).\nRecent dialogue (do not repeat questions):\n${recentDialogue}\nLook closely at the actual scene, objects, lighting, and atmosphere inside this photo (ignoring faces/people) and ask one specific follow-up question.`;
+    const promptText = `Memory trace: ${orbTitle || 'current memory'} (${relationshipLabel || ''}).\nRecent dialogue (do not repeat questions):\n${recentDialogue}\nInspect this uploaded image carefully (it could be a real photo, a KakaoTalk/messenger chat screenshot, a letter, or a music screenshot). Acknowledge what is truly inside it with warmth and respect, and ask one natural follow-up question.`;
     let rawText = '';
 
-    if (provider === 'openai' && keys.openai) {
-      rawText = await callOpenAI({
-        apiKey: keys.openai,
-        model: model || 'gpt-4o-mini',
-        systemInstruction: sys,
-        userContent: [
-          { type: 'text', text: promptText },
-          { type: 'image_url', image_url: { url: dataUrl } },
-        ],
-      });
-    } else if (keys.gemini) {
+    // Primary: OpenAI flagship gpt-4o with high-detail vision (far sharper object/scene recognition than mini!)
+    if (keys.openai && provider !== 'gemini') {
+      try {
+        rawText = await callOpenAI({
+          apiKey: keys.openai,
+          model: 'gpt-4o',
+          systemInstruction: sys,
+          userContent: [
+            { type: 'text', text: promptText },
+            { type: 'image_url', image_url: { url: dataUrl, detail: 'high' } },
+          ],
+        });
+      } catch (oaErr) {
+        console.warn('[/api/analyze-photo] gpt-4o failed, trying Gemini:', oaErr.message);
+      }
+    }
+
+    if (!rawText && keys.gemini) {
       try {
         rawText = await callGemini({
           apiKey: keys.gemini,
-          model: model && model.startsWith('gemini') ? model : 'gemini-2.5-flash',
+          model: 'gemini-2.5-flash',
           systemInstruction: sys,
+          timeoutMs: 18000,
           parts: [
             { text: promptText },
             { inlineData: { mimeType, data: stripDataUrlPrefix(dataUrl) } },
@@ -1116,31 +1128,22 @@ Return ONLY valid JSON:
         });
       } catch (gemErr) {
         console.warn('[/api/analyze-photo] Gemini failed, falling back to OpenAI:', gemErr.message);
-        if (keys.openai) {
-          rawText = await callOpenAI({
-            apiKey: keys.openai,
-            model: 'gpt-4o-mini',
-            systemInstruction: sys,
-            userContent: [
-              { type: 'text', text: promptText },
-              { type: 'image_url', image_url: { url: dataUrl } },
-            ],
-          });
-        } else {
-          throw gemErr;
-        }
       }
-    } else if (keys.openai) {
+    }
+
+    if (!rawText && keys.openai) {
       rawText = await callOpenAI({
         apiKey: keys.openai,
-        model: 'gpt-4o-mini',
+        model: 'gpt-4o',
         systemInstruction: sys,
         userContent: [
           { type: 'text', text: promptText },
-          { type: 'image_url', image_url: { url: dataUrl } },
+          { type: 'image_url', image_url: { url: dataUrl, detail: 'high' } },
         ],
       });
-    } else {
+    }
+
+    if (!rawText) {
       return res.status(503).json({ error: 'No Vision LLM key configured' });
     }
 
@@ -1160,7 +1163,7 @@ app.post('/api/analyze-audio', async (req, res) => {
     const {
       locale = 'ko',
       dataUrl,
-      mimeType = 'audio/mpeg',
+      mimeType: rawMime = 'audio/mpeg',
       durationSec = 10,
       orbTitle = '',
       fileName = '',
@@ -1174,42 +1177,53 @@ app.post('/api/analyze-audio', async (req, res) => {
       return res.status(400).json({ error: 'Missing audio dataUrl' });
     }
 
+    // Normalize common macOS/iPhone Voice Memo MIME types so Gemini decodes .m4a cleanly!
+    const lowerName = String(fileName || '').toLowerCase();
+    const mimeType =
+      rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a' || (!rawMime && lowerName.endsWith('.m4a'))
+        ? 'audio/mp4'
+        : rawMime || (lowerName.endsWith('.wav') ? 'audio/wav' : lowerName.endsWith('.ogg') ? 'audio/ogg' : 'audio/mpeg');
+
     const base64 = stripDataUrlPrefix(dataUrl);
     const durLabel = Number(durationSec).toFixed(1);
-    const recentDialogue = Array.isArray(history) && history.length
-      ? history.slice(-6).map((m) => `${m.role}: ${m.text}`).join('\n')
-      : '(none yet)';
+    const recentDialogue =
+      Array.isArray(history) && history.length
+        ? history.slice(-6).map((m) => `${m.role}: ${m.text}`).join('\n')
+        : '(none yet)';
 
     const sys = `
-You are a calm, warm sensory memory guide listening closely to an audio recording uploaded by a user for their memory trace ("${orbTitle || '기억의 장면'}", duration ~${durLabel}s, file "${fileName}").
+You are a warm, attentive memory guide listening closely to an audio recording the user just shared for "${orbTitle || '기억의 장면'}" (duration ~${durLabel}s, file "${fileName}").
 
 CRITICAL RULES:
-1. LISTEN TO THE ACTUAL CONTENT INSIDE THE RECORDING: Notice concrete ambient sounds (rain, footsteps, cafe murmur, clinking cups/dishes, wind, ocean waves, cicadas, birds, traffic, subway, clock ticking, door/room resonance), musical elements (piano, acoustic guitar, jazz, soft song playing in the background), and the spatial/emotional texture of the setting (quiet late-night room, lively street, cozy indoor space).
-2. GUARDRAIL: NEVER quote or recreate another person's spoken dialogue and NEVER describe or comment on another person's voice identity. Focus strictly on the environment, music, activity sounds, and atmosphere inside the recording.
-3. POLITE WARM KOREAN (존댓말 해요체 ONLY): NEVER use informal Korean (반말 like "맞아?", "어땠어?") or translationese ("상상해요", "느껴지네요"). Always use gentle polite Korean ("~들려요", "잠깐 들려드릴게요, 이 소리가 맞으신가요?", "~기억나세요?").
-4. Pick the clearest 3–7 second ambient/atmospheric segment within 0..${durLabel}s (snippetStartSec, snippetEndSec).
-5. DO NOT repeat questions already asked in recent dialogue:\n${recentDialogue}
-6. Your "reply" MUST be strictly 2–3 natural, warm spoken sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}:
-   - Sentence 1: Specifically describe WHAT sounds/content you actually hear inside the recording and tell them you're playing that moment right now (e.g., "올려주신 녹음에서 잔잔한 어쿠스틱 음악과 컵 부딪히는 소리가 함께 들려요. 잠깐 들려드릴게요, 이 소리가 맞으신가요?").
-   - Sentence 2: Ask ONE specific, thoughtful follow-up question directly anchored in that concrete sound/content (e.g., "이 음악이 흐르던 공간에서 유독 기억에 남는 자리나 풍경이 있었나요?" or "이 빗소리가 들리던 순간, 주변 빛깔이나 공기는 어떤 느낌이었나요?").
+1. ACCURATELY RECOGNIZE WHAT IS INSIDE THE RECORDING:
+   - Case A · Ambient / Environmental / Music recording (rain, ocean waves, cafe, street, birds, wind, piano/guitar/song, fireworks, footsteps, etc.): Set "containsPersonVoice": false, "autoPlayPreview": true. Accurately name the real sounds/music you hear, say "잠깐 들려드릴게요, 이 소리가 맞으신가요?", and ask ONE natural question about that moment/place/song.
+   - Case B · Recording containing human voice/speech TOGETHER WITH distinct ambient background (e.g. chatting in a cafe, walking in rain, ocean wind behind voices): Set "containsPersonVoice": true. Prefer selecting a 3–7s segment where the surrounding ambience/atmosphere is clearest ("autoPlayPreview": true), warmly acknowledge both the moment and the surrounding atmosphere ("목소리와 함께 그날의 빗소리/카페 공기도 담겨 있네요. 주변 분위기가 잘 들리는 구간을 잠깐 들려드릴게요, 이런 느낌이었나요?"), and ask ONE gentle question about that day.
+   - Case C · Primarily a person's voice / voice memo / call recording (minimal ambient background): Set "containsPersonVoice": true, "autoPlayPreview": false (CRITICAL: do NOT unexpectedly blast the other person's voice without consent, as it can feel overwhelming!). Warmly acknowledge the emotional tone/context of the saved voice recording without quoting dialogue verbatim or imitating their voice ("소중하게 남겨 두신 목소리가 담긴 녹음이네요. 놀라지 않으시게 바로 재생하진 않았어요—원하실 때 아래에서 천천히 들어보셔도 괜찮아요."), and ask ONE gentle, content-aware question about what moment or feeling that recording holds for them.
+2. GUARDRAIL: NEVER quote or recreate another person's spoken words verbatim, NEVER roleplay as them, and NEVER judge/critique their voice.
+3. DO NOT FORCE SENSORY QUESTIONS: Ask the MOST NATURAL, SPECIFIC question inspired by what you truly heard (about the occasion, song, place, or feeling—sensory questions are optional).
+4. POLITE WARM KOREAN (존댓말 해요체 ONLY): NEVER use informal Korean (반말 like "맞아?", "어땠어?") or translationese ("상상해요", "느껴지네요").
+5. Pick the best 3–7 second segment within 0..${durLabel}s (snippetStartSec, snippetEndSec).
+6. DO NOT repeat questions already asked in recent dialogue:\n${recentDialogue}
+7. Keep "reply" strictly 2–3 natural, warm spoken sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}.
 
 Return ONLY valid JSON:
 {
-  "reply": "2-3 warm polite sentences describing the specific content/sound heard + playing it + asking 1 content-anchored follow-up question",
-  "aiSummary": "concise factual description of the specific ambient sounds, music, and setting heard in the recording",
+  "reply": "2-3 warm polite sentences tailored to Case A/B/C + 1 natural content-driven follow-up question",
+  "aiSummary": "accurate, respectful summary of the sounds, music, or voice-recording mood/context heard (no verbatim quotes)",
+  "containsPersonVoice": false,
+  "autoPlayPreview": true,
   "snippetStartSec": 0.5,
   "snippetEndSec": 5.5,
-  "snippetDescription": "short concrete label of the sound in that slice (e.g. '잔잔한 빗소리와 밤공기')",
-  "snippetDescription": "short concrete label of the sound in that slice (e.g. '잔잔한 빗소리와 실내 울림')",
+  "snippetDescription": "short concrete label of what is in that slice (e.g. '잔잔한 기타 연주와 밤거리' or '남겨 둔 목소리 기록')",
   "extractedCues": [
-    { "category": "sound", "label": "short specific sound label", "source": "recording", "spatial": { "direction": "around", "distance": "mid", "volume": 0.65, "role": "ambient" } }
+    { "category": "sound"|"feeling", "label": "short specific label", "source": "recording", "spatial": { "direction": "around", "distance": "mid", "volume": 0.65, "role": "ambient" } }
   ],
   "wordFragments": ["2-3 hazy poetic cue words from what was heard"]
 }`;
 
     let rawText = '';
 
-    // 1. Primary: Gemini native multimodal audio (understands all ambient sounds in mp3/wav/m4a/ogg/webm)
+    // 1. Primary: Gemini 2.5 Flash native multimodal audio (supports mp3/wav/m4a/mp4/ogg/webm with 20s timeout!)
     if (keys.gemini) {
       const geminiAudioModels = ['gemini-2.5-flash', 'gemini-2.0-flash'];
       for (const gm of geminiAudioModels) {
@@ -1218,12 +1232,18 @@ Return ONLY valid JSON:
             apiKey: keys.gemini,
             model: gm,
             systemInstruction: sys,
+            timeoutMs: 20000,
             parts: [
-              { text: `Listen closely to this uploaded audio recording (${durLabel}s) and describe the exact ambient/background sound you hear.` },
+              {
+                text: `Listen very carefully to this uploaded audio recording (${durLabel}s, file "${fileName}"). Accurately identify the real sounds, music, or setting inside it and ask one natural follow-up question about it.`,
+              },
               { inlineData: { mimeType, data: base64 } },
             ],
           });
-          if (rawText) break;
+          if (rawText) {
+            console.log(`[/api/analyze-audio] Analyzed cleanly via Gemini (${gm}, ${mimeType})`);
+            break;
+          }
         } catch (gemErr) {
           console.warn(`[/api/analyze-audio] Gemini ${gm} failed:`, gemErr.message);
         }
@@ -1232,8 +1252,8 @@ Return ONLY valid JSON:
 
     // 2. Fallback: OpenAI native audio understanding (gpt-4o-audio-preview for wav/mp3)
     if (!rawText && keys.openai) {
-      const isWav = mimeType.includes('wav') || fileName.toLowerCase().endsWith('.wav');
-      const isMp3 = mimeType.includes('mpeg') || mimeType.includes('mp3') || fileName.toLowerCase().endsWith('.mp3');
+      const isWav = mimeType.includes('wav') || lowerName.endsWith('.wav');
+      const isMp3 = mimeType.includes('mpeg') || mimeType.includes('mp3') || lowerName.endsWith('.mp3');
       if (isWav || isMp3) {
         try {
           const r = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -1253,7 +1273,7 @@ Return ONLY valid JSON:
                   content: [
                     {
                       type: 'text',
-                      text: `Listen closely to this ${durLabel}s audio recording and identify the specific ambient/background sounds you hear. Return ONLY valid JSON.`,
+                      text: `Listen closely to this ${durLabel}s audio recording and accurately identify what sounds, music, or setting are inside it. Return ONLY valid JSON.`,
                     },
                     {
                       type: 'input_audio',
@@ -1267,6 +1287,7 @@ Return ONLY valid JSON:
           if (r.ok) {
             const j = await r.json();
             rawText = j?.choices?.[0]?.message?.content || '';
+            if (rawText) console.log('[/api/analyze-audio] Analyzed cleanly via OpenAI gpt-4o-audio-preview');
           } else {
             const errTxt = await r.text().catch(() => '');
             console.warn('[/api/analyze-audio] OpenAI audio-preview failed:', r.status, errTxt.slice(0, 160));
@@ -1277,11 +1298,11 @@ Return ONLY valid JSON:
       }
     }
 
-    // 3. Secondary Fallback: Whisper acoustic/speech cue extraction + GPT-4o-mini
+    // 3. Secondary Fallback: Whisper detailed acoustic/context extraction + GPT-4o
     if (!rawText && keys.openai) {
       const ext = mimeType.includes('wav')
         ? 'wav'
-        : mimeType.includes('mp4') || mimeType.includes('m4a')
+        : mimeType.includes('mp4') || lowerName.endsWith('.m4a')
           ? 'm4a'
           : mimeType.includes('ogg')
             ? 'ogg'
@@ -1294,6 +1315,7 @@ Return ONLY valid JSON:
         const form = new FormData();
         form.append('file', new Blob([buf], { type: mimeType }), `clip.${ext}`);
         form.append('model', 'whisper-1');
+        form.append('language', locale === 'en' ? 'en' : 'ko');
         form.append('response_format', 'verbose_json');
         const wr = await fetch('https://api.openai.com/v1/audio/transcriptions', {
           method: 'POST',
@@ -1302,15 +1324,17 @@ Return ONLY valid JSON:
         });
         if (wr.ok) {
           const wd = await wr.json();
-          whisperHint = wd?.text ? `Acoustic/transcript hint: "${wd.text.slice(0, 180)}"` : 'Mostly non-speech ambient sound.';
+          whisperHint = wd?.text
+            ? `Recognized audio context (DO NOT quote another person's dialogue verbatim—use only to understand setting/topic): "${wd.text.slice(0, 700)}"`
+            : 'Mostly non-speech ambient/environmental sound.';
         }
-      } catch { }
+      } catch {}
 
       rawText = await callOpenAI({
         apiKey: keys.openai,
-        model: 'gpt-4o-mini',
+        model: 'gpt-4o',
         systemInstruction: sys,
-        userContent: `Audio file "${fileName}" (${durLabel}s) for memory "${orbTitle}". ${whisperHint} Respond warmly in polite Korean/English without inventing dialogue, mention playing the clip to check if it matches, and ask 1 related sensory question.`,
+        userContent: `Audio file "${fileName}" (${durLabel}s) for memory "${orbTitle}". ${whisperHint} Respond warmly in polite Korean/English without quoting dialogue, mention playing the clip to check if it matches, and ask 1 natural follow-up question about this moment.`,
       });
     }
 
@@ -1319,6 +1343,79 @@ Return ONLY valid JSON:
     res.json(parsed);
   } catch (err) {
     console.error('[/api/analyze-audio]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ---------------- Stage 3 Natural Storyline Narration Script (/api/journey-script) ---------------- */
+app.post('/api/journey-script', async (req, res) => {
+  try {
+    const keys = getKeys(req);
+    const { orbs = [], locale = 'ko' } = req.body || {};
+    if (!Array.isArray(orbs) || orbs.length === 0) {
+      return res.json({ narrations: [] });
+    }
+    if (!keys.openai && !keys.gemini) {
+      return res.status(503).json({ error: 'No LLM API key configured' });
+    }
+
+    const sys = `
+You are a calm, poetic film narrator crafting a gentle, cohesive closed-eye voice-over storyline for "Relive".
+The user is traveling backward in time through their own memories—from the most recent/heavier moment toward the warmer memories that remained beneath it.
+
+CRITICAL RULES:
+1. WEAVE ONE CONTINUOUS EMOTIONAL STORYLINE across all scenes (Opening -> Emotional Turn from shadow to warmth -> Deepening / Warm Landing).
+2. DO NOT force or invent "shared sounds" (do NOT mechanically say "같은 소리를 따라..."). Connect scenes organically through time, mood, season, light, and emotional flow!
+3. GUARDRAILS: Use ONLY the title, period, summary, and sensory cues provided for each memory. NEVER invent unmentioned details, NEVER recreate another person's face, voice, appearance, or dialogue, and NEVER force erasing pain or reconciling.
+4. STRICTLY CONSISTENT WARM SPOKEN KOREAN (해요체 ONLY — NEVER mix "~습니다/~입니다" or first-person "나를/내가", and NEVER say "떠오릅니다/떠오르네요/상상해요/만끽하던"). Speak softly as a warm companion guiding the listener ("~지나갈게요", "~다가와요", "~머물러 보세요").
+5. Keep EACH scene's narration strictly 1–2 short, unhurried, breath-like sentences AND weave explicit emotional/temporal flow from the previous scene:
+   - Scene 1 (if pain): gently touch the recent heavy moment and reassure we will only pass through briefly ("먼저, 작년 가을 말없이 끝난 저녁이에요. 차가운 시계 소리 곁엔 오래 머물지 않고 잠시만 스쳐 지나갈게요.").
+   - Scene 2 (turning from pain -> good, or continuing): explicitly bridge OUT of the previous scene's mood into the next chapter ("무거웠던 그 저녁을 뒤로하고, 3년 전 여름 붉은 노을이 지던 제주 바다로 거슬러 가요. 파도 소리가 잔잔히 밀려오던 그 해변이에요.").
+   - Final scene (warm landing): connect gently from the previous scene's warmth to the deepest remaining moment ("그 노을의 여운 너머로, 어릴 적 여름날 마루가 열려요. 매미 소리와 함께했던 그 한낮의 온도에 천천히 머물러 보세요.").
+
+Return ONLY valid JSON:
+{
+  "narrations": ["narration for scene 0", "narration for scene 1", ...]
+}
+The "narrations" array MUST have the exact same length (${orbs.length}) as the input scenes.`;
+
+    const sceneList = orbs
+      .map(
+        (o, idx) =>
+          `Scene ${idx + 1} (${o.valence === 'pain' ? 'pain/recent' : 'good/warm'}): title="${o.title}", period="${o.periodLabel || ''}", summary="${o.summary || ''}", cues=[${(
+            o.cues || []
+          )
+            .map((c) => c.label)
+            .join(', ')}]`
+      )
+      .join('\n');
+
+    const userPrompt = `Locale: ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}\nOrdered journey scenes (most recent -> earliest):\n${sceneList}\nWrite a natural, cohesive storyline with exactly ${orbs.length} scene narrations.`;
+
+    let rawText = '';
+    if (keys.openai) {
+      rawText = await callOpenAI({
+        apiKey: keys.openai,
+        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+        systemInstruction: sys,
+        userContent: userPrompt,
+      });
+    } else if (keys.gemini) {
+      rawText = await callGemini({
+        apiKey: keys.gemini,
+        model: 'gemini-2.5-flash',
+        systemInstruction: sys,
+        parts: [{ text: userPrompt }],
+      });
+    }
+
+    const parsed = extractJsonObject(rawText);
+    if (!parsed || !Array.isArray(parsed.narrations) || parsed.narrations.length !== orbs.length) {
+      throw new Error('Invalid journey storyline JSON');
+    }
+    res.json({ narrations: parsed.narrations.map((s) => String(s || '').trim()) });
+  } catch (err) {
+    console.warn('[/api/journey-script]', err.message);
     res.status(500).json({ error: err.message });
   }
 });

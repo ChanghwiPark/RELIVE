@@ -503,18 +503,21 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
           className="fade-in-blur"
           style={{
             position: 'fixed',
-            left: '50%',
+            left: 0,
+            right: 0,
             bottom: '148px',
-            transform: 'translateX(-50%)',
+            display: 'flex',
+            justifyContent: 'center',
             zIndex: 24,
-            pointerEvents: 'auto',
+            pointerEvents: 'none',
           }}
-          onClick={(e) => e.stopPropagation()}
         >
           <button
             type="button"
             className="editorial-dive-trigger"
-            onClick={() => {
+            style={{ pointerEvents: 'auto' }}
+            onClick={(e) => {
+              e.stopPropagation();
               const target =
                 sortedOrbs.find((o) => o.id === focusedOrbId) ||
                 sortedOrbs[sortedOrbs.length - 1];

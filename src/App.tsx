@@ -47,6 +47,36 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+/**
+ * Resize huge camera photos (e.g. 12MP iPhone shots) to a crisp 1400px JPEG so
+ * high-detail Vision APIs always analyze quickly without hitting payload/format errors.
+ */
+async function optimizePhotoForVision(file: File): Promise<{ dataUrl: string; mimeType: string }> {
+  const raw = await fileToDataUrl(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = raw;
+    });
+    const maxSide = 1400;
+    const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { dataUrl: raw, mimeType: file.type || 'image/jpeg' };
+    ctx.drawImage(img, 0, 0, w, h);
+    const jpegUrl = canvas.toDataURL('image/jpeg', 0.86);
+    return { dataUrl: jpegUrl, mimeType: 'image/jpeg' };
+  } catch {
+    return { dataUrl: raw, mimeType: file.type || 'image/jpeg' };
+  }
+}
+
 async function decodeAudioDuration(dataUrl: string): Promise<number> {
   try {
     const res = await fetch(dataUrl);
@@ -70,6 +100,7 @@ const ReliveAppInner: React.FC = () => {
   const [focusedOrbId, setFocusedOrbId] = useState<string | null>(null);
 
   const [isThinking, setIsThinking] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
   const [previewingSoundLabel, setPreviewingSoundLabel] = useState<string | null>(null);
   const [isResting, setIsResting] = useState(false);
@@ -198,6 +229,7 @@ const ReliveAppInner: React.FC = () => {
 
   const aiInterruptedRef = useRef(false);
   const recordingPreviewStopRef = useRef<(() => void) | null>(null);
+  const realtimePreviewTriggeredRef = useRef(false);
 
   const speakAi = useCallback(
     async (text: string) => {
@@ -247,8 +279,6 @@ const ReliveAppInner: React.FC = () => {
     let cancelled = false;
 
     const connectRealtime = async () => {
-      narrationEngine.stop();
-      setIsAiSpeaking(false);
       const { micGranted } = await soundscapeEngine.init(true);
       const stream = soundscapeEngine.getMicStream();
       if (cancelled || !micGranted || !stream || !currentSessionRef.current) {
@@ -283,6 +313,7 @@ const ReliveAppInner: React.FC = () => {
           },
           onUserSpeechStart: () => {
             if (cancelled) return;
+            realtimePreviewTriggeredRef.current = false;
             soundscapeEngine.stopPreview();
             setPreviewingSoundLabel(null);
             setRealtimeUserTalking(true);
@@ -333,6 +364,44 @@ const ReliveAppInner: React.FC = () => {
             currentSessionRef.current = updated;
             setCurrentSession(updated);
             if (updated.relationshipLabel) persistCurrentSession(updated).catch(() => {});
+
+            // Safety net for Option 2 (Realtime WebRTC): if AI promised to play a sound in speech
+            // without calling preview_spatial_sound tool, infer & play it automatically!
+            if (
+              !realtimePreviewTriggeredRef.current &&
+              /들려드릴|들려 드릴|들어보실|들어 보실|들어보시겠|재생해|이런 느낌이었나요|이런 소리|play a .*sound|feel like this/i.test(
+                finalText
+              )
+            ) {
+              const lastUser = [...sess.messages].reverse().find((m) => m.role === 'user')?.text || '';
+              const inferredKey =
+                inferSoundKeyFromText(finalText) ||
+                inferSoundKeyFromText(lastUser) ||
+                sess.orbs.find((o) => o.id === focusedOrbIdRef.current)?.cues.find((c) => c.soundKey)?.soundKey;
+              if (inferredKey) {
+                realtimePreviewTriggeredRef.current = true;
+                setPreviewingSoundLabel(inferredKey);
+                soundscapeEngine
+                  .previewCue(
+                    {
+                      id: uid('prev_rt'),
+                      category: 'sound',
+                      label: inferredKey,
+                      soundKey: inferredKey,
+                      spatial: { direction: 'around', distance: 'mid', volume: 0.75, role: 'main' },
+                      source: 'user',
+                    },
+                    config,
+                    3.8
+                  )
+                  .then(() => {
+                    window.setTimeout(() => {
+                      setPreviewingSoundLabel((curr) => (curr === inferredKey ? null : curr));
+                    }, 3900);
+                  })
+                  .catch(() => setPreviewingSoundLabel(null));
+              }
+            }
           },
           onLatencyMeasured: (ms) => {
             if (!cancelled) setLastTurnLatencyMs(ms);
@@ -436,6 +505,7 @@ const ReliveAppInner: React.FC = () => {
             }
 
             if (name === 'preview_spatial_sound') {
+              realtimePreviewTriggeredRef.current = true;
               const soundKey = String(args.soundKey || 'rain');
               const label = String(args.label || soundKey);
               const spatial: SoundSpatial = {
@@ -817,11 +887,15 @@ const ReliveAppInner: React.FC = () => {
       // but omitted suggestPreviewCue in JSON, infer the soundKey automatically so the promised sound ALWAYS plays!
       if (
         !result.suggestPreviewCue &&
-        /들려드릴게요|들려 드릴게요|들어보실래요|이런 느낌이었나요|play a .*sound|feel like this/i.test(result.reply)
+        /들려드릴|들려 드릴|들어보실|들어 보실|들어보시겠|재생해|이런 느낌이었나요|이런 소리였나요|play a .*sound|feel like this/i.test(
+          result.reply
+        )
       ) {
         const inferredKey =
           inferSoundKeyFromText(result.reply) ||
           inferSoundKeyFromText(text) ||
+          result.newMemory?.cues?.find((c) => c.soundKey)?.soundKey ||
+          result.addedCues?.find((c) => c.soundKey)?.soundKey ||
           (targetOrbId
             ? nextOrbs.find((o) => o.id === targetOrbId)?.cues.find((c) => c.soundKey)?.soundKey
             : undefined);
@@ -829,7 +903,7 @@ const ReliveAppInner: React.FC = () => {
           result.suggestPreviewCue = {
             label: inferredKey,
             soundKey: inferredKey,
-            spatial: { direction: 'around', distance: 'mid', volume: 0.72, role: 'main' },
+            spatial: { direction: 'around', distance: 'mid', volume: 0.76, role: 'main' },
           };
         }
       }
@@ -1075,7 +1149,7 @@ const ReliveAppInner: React.FC = () => {
     if (!currentSession) return;
     setIsThinking(true);
     try {
-      const dataUrl = await fileToDataUrl(file);
+      const { dataUrl, mimeType: optimizedMime } = await optimizePhotoForVision(file);
       let nextOrbs = [...currentSession.orbs];
       let targetId = focusedOrbId;
 
@@ -1133,7 +1207,7 @@ const ReliveAppInner: React.FC = () => {
 
       const analysis = await analyzeUploadedPhoto({
         dataUrl,
-        mimeType: file.type || 'image/jpeg',
+        mimeType: optimizedMime,
         focusedOrb: targetOrb,
         relationshipLabel: currentSession.relationshipLabel,
         history: currentSession.messages,
@@ -1285,13 +1359,18 @@ const ReliveAppInner: React.FC = () => {
         messages: [...currentSession.messages, userAttachMsg, aiMsg],
       });
 
+      const shouldAutoPlayClip = analysis.autoPlayPreview !== false;
       const previewLabel = analysis.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip');
-      setPreviewingSoundLabel(previewLabel);
+      if (shouldAutoPlayClip) {
+        setPreviewingSoundLabel(previewLabel);
+      }
       setIsThinking(false);
       await speakAi(analysis.reply);
 
-      // Automatically play the analyzed segment of the uploaded recording right after AI mentions it!
-      if (!aiInterruptedRef.current) {
+      // Automatically play ambient/music recording clips right after AI speaks.
+      // If the recording is primarily another person's voice (autoPlayPreview === false),
+      // avoid startling the user—let them press Preview in the card at their own pace!
+      if (shouldAutoPlayClip && !aiInterruptedRef.current) {
         recordingPreviewStopRef.current?.();
         const clipLenMs = Math.min(7500, Math.max(2000, (endSec - startSec) * 1000));
         const stopFn = await soundscapeEngine.playTrimmedRecording(
@@ -1513,6 +1592,7 @@ const ReliveAppInner: React.FC = () => {
         painDisposition={currentSession?.painDisposition || 'faded'}
         reviewSettled={reviewSettled}
         abstractGenEnabled={config.visual.abstractGenEnabled}
+        isWaiting={screen === 'workspace' && (isThinking || isTranscribing)}
         onProjectFrame={handleProjectFrame}
       />
       {atmoPhotoUrl && (
@@ -1619,6 +1699,7 @@ const ReliveAppInner: React.FC = () => {
             previewingSoundLabel={previewingSoundLabel}
             config={config}
             onInterruptAi={handleInterruptAi}
+            onTranscribingChange={setIsTranscribing}
             onSendMessage={handleSendMessage}
             onUploadPhoto={handleUploadPhoto}
             onUploadAudio={handleUploadAudio}
@@ -1661,9 +1742,14 @@ const ReliveAppInner: React.FC = () => {
         <ArchiveScreen
           sessions={sessions}
           onOpenForEdit={(s) => {
+            soundscapeEngine.init(false).catch(() => {});
             setCurrentSession(s);
             setFocusedOrbId(s.orbs[0]?.id || null);
             setScreen('workspace');
+            const lastAi = [...s.messages].reverse().find((m) => m.role === 'ai');
+            if (lastAi?.text) {
+              speakAi(lastAi.text);
+            }
           }}
           onOpenForJourney={(s) => handleStartJourney(s)}
           onDeleteSession={async (id) => {

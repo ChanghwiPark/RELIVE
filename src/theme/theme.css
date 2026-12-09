@@ -657,32 +657,113 @@ textarea::placeholder {
 }
 
 .light-horizon.state-thinking .light-horizon-bloom {
-  animation: horizonBreath 2.6s ease-in-out infinite;
+  background: radial-gradient(
+    ellipse 64% 88% at 50% 100%,
+    rgba(240, 214, 174, 0.44) 0%,
+    rgba(196, 152, 102, 0.2) 44%,
+    transparent 76%
+  );
+  animation: horizonBreath 2.8s ease-in-out infinite;
 }
 
 .light-horizon.state-thinking .light-horizon-line {
-  animation: horizonShimmer 2.4s ease-in-out infinite;
+  animation: horizonShimmer 2.8s ease-in-out infinite;
+}
+
+/* Living Light Horizon Ripple (expands smoothly from center toward both edges) */
+.light-horizon-ripple {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  bottom: 0;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(244, 222, 186, 0.16) 14%,
+    rgba(255, 244, 224, 0.92) 50%,
+    rgba(244, 222, 186, 0.16) 86%,
+    transparent 100%
+  );
+  box-shadow:
+    0 0 14px 2px rgba(232, 200, 154, 0.45),
+    0 -6px 28px 4px rgba(216, 178, 128, 0.24);
+  transform-origin: center bottom;
+  will-change: transform, opacity;
+  animation: horizonRippleOut 2.6s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+}
+
+.light-horizon-ripple.r2 {
+  animation-delay: 1.3s;
+}
+
+.light-horizon-wave-core {
+  position: absolute;
+  left: 50%;
+  bottom: -14px;
+  width: 240px;
+  height: 44px;
+  margin-left: -120px;
+  background: radial-gradient(
+    ellipse 55% 70% at 50% 100%,
+    rgba(255, 242, 218, 0.56) 0%,
+    rgba(226, 192, 144, 0.2) 52%,
+    transparent 80%
+  );
+  filter: blur(14px);
+  transform-origin: center bottom;
+  will-change: transform, opacity;
+  animation: horizonCorePulse 2.8s ease-in-out infinite;
 }
 
 @keyframes horizonBreath {
   0%, 100% {
-    opacity: 0.24;
-    transform: scaleY(0.55);
+    opacity: 0.28;
+    transform: scaleY(0.56);
   }
   50% {
-    opacity: 0.68;
-    transform: scaleY(0.95);
+    opacity: 0.78;
+    transform: scaleY(1.06);
   }
 }
 
 @keyframes horizonShimmer {
   0%, 100% {
-    opacity: 0.25;
-    transform: scaleX(0.74);
+    opacity: 0.3;
+    transform: scaleX(0.76);
   }
   50% {
-    opacity: 0.9;
+    opacity: 0.92;
     transform: scaleX(1.04);
+  }
+}
+
+@keyframes horizonRippleOut {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.06) scaleY(1.2);
+  }
+  18% {
+    opacity: 0.92;
+  }
+  65% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.08) scaleY(0.75);
+  }
+}
+
+@keyframes horizonCorePulse {
+  0%, 100% {
+    opacity: 0.32;
+    transform: scaleX(0.78) scaleY(0.72);
+  }
+  50% {
+    opacity: 0.88;
+    transform: scaleX(1.26) scaleY(1.18);
   }
 }
 

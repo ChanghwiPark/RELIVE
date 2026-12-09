@@ -1,4 +1,5 @@
 import { buildApiHeaders, type ModalityConfig } from './config';
+import { soundscapeEngine } from './soundscape';
 
 /**
  * Voice Narration / Guidance Modality (안내 소리)
@@ -12,6 +13,8 @@ import { buildApiHeaders, type ModalityConfig } from './config';
 
 class NarrationEngine {
   private currentAudio: HTMLAudioElement | null = null;
+  private currentBufferSource: AudioBufferSourceNode | null = null;
+  private currentBufferGain: GainNode | null = null;
   private currentUrl: string | null = null;
   private abortController: AbortController | null = null;
   private activeResolve: (() => void) | null = null;
@@ -59,12 +62,74 @@ class NarrationEngine {
     await this.speakBrowser(clean, speechRate, volume, lang);
   }
 
-  private playBlob(blob: Blob, rate: number, volume: number): Promise<void> {
+  private async playBlob(blob: Blob, rate: number, volume: number): Promise<void> {
+    const safeRate = Math.max(0.7, Math.min(1.25, rate));
+    const safeVol = Math.max(0, Math.min(1, volume));
+
+    // Primary path: play via the already-unlocked Web AudioContext so browser autoplay policy
+    // NEVER silently blocks the opening greeting after mic permission / TTS network latency!
+    try {
+      await soundscapeEngine.init(false);
+      const ctx = soundscapeEngine.getAudioContext();
+      if (ctx) {
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+        if (ctx.state === 'running') {
+          const arr = await blob.arrayBuffer();
+          const audioBuf = await ctx.decodeAudioData(arr.slice(0));
+          return await new Promise<void>((resolve) => {
+            const src = ctx.createBufferSource();
+            const gain = ctx.createGain();
+            src.buffer = audioBuf;
+            src.playbackRate.value = safeRate;
+            gain.gain.value = safeVol;
+            src.connect(gain);
+            gain.connect(ctx.destination);
+
+            this.currentBufferSource = src;
+            this.currentBufferGain = gain;
+
+            let settled = false;
+            const cleanup = () => {
+              if (settled) return;
+              settled = true;
+              if (this.activeResolve === cleanup) this.activeResolve = null;
+              if (this.currentBufferSource === src) {
+                try {
+                  src.onended = null;
+                  src.stop();
+                } catch {}
+                try {
+                  src.disconnect();
+                } catch {}
+                this.currentBufferSource = null;
+              }
+              if (this.currentBufferGain === gain) {
+                try {
+                  gain.disconnect();
+                } catch {}
+                this.currentBufferGain = null;
+              }
+              resolve();
+            };
+
+            this.activeResolve = cleanup;
+            src.onended = cleanup;
+            src.start(0);
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[Narration] Web Audio decode/play fallback to HTMLAudioElement:', err);
+    }
+
+    // Fallback: standard HTMLAudioElement
     return new Promise((resolve) => {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
-      audio.playbackRate = Math.max(0.7, Math.min(1.25, rate));
-      audio.volume = Math.max(0, Math.min(1, volume));
+      audio.playbackRate = safeRate;
+      audio.volume = safeVol;
       this.currentAudio = audio;
       this.currentUrl = url;
 
@@ -160,7 +225,17 @@ class NarrationEngine {
   }
 
   async fadeOutAndStop(durationMs = 900) {
-    if (this.currentAudio) {
+    if (this.currentBufferGain) {
+      const g = this.currentBufferGain;
+      const ctx = soundscapeEngine.getAudioContext();
+      if (ctx) {
+        const now = ctx.currentTime;
+        g.gain.cancelScheduledValues(now);
+        g.gain.setValueAtTime(g.gain.value, now);
+        g.gain.linearRampToValueAtTime(0.0001, now + durationMs / 1000);
+        await new Promise((r) => setTimeout(r, durationMs));
+      }
+    } else if (this.currentAudio) {
       const audio = this.currentAudio;
       const startVol = audio.volume;
       const steps = 12;
@@ -182,6 +257,20 @@ class NarrationEngine {
     if (this.waitTimer !== null) {
       clearTimeout(this.waitTimer);
       this.waitTimer = null;
+    }
+    if (this.currentBufferSource) {
+      try {
+        this.currentBufferSource.onended = null;
+        this.currentBufferSource.stop();
+        this.currentBufferSource.disconnect();
+      } catch {}
+      this.currentBufferSource = null;
+    }
+    if (this.currentBufferGain) {
+      try {
+        this.currentBufferGain.disconnect();
+      } catch {}
+      this.currentBufferGain = null;
     }
     if (this.currentAudio) {
       this.currentAudio.onended = null;

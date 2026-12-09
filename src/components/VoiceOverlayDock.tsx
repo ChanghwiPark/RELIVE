@@ -34,6 +34,7 @@ interface VoiceOverlayDockProps {
   previewingSoundLabel?: string | null;
   config: ModalityConfig;
   onInterruptAi?: () => void;
+  onTranscribingChange?: (transcribing: boolean) => void;
   onSendMessage: (text: string) => Promise<void>;
   onUploadPhoto: (file: File) => Promise<void>;
   onUploadAudio: (file: File) => Promise<void>;
@@ -72,6 +73,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   previewingSoundLabel,
   config,
   onInterruptAi,
+  onTranscribingChange,
   onSendMessage,
   onUploadPhoto,
   onUploadAudio,
@@ -126,6 +128,10 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   onInterruptAiRef.current = onInterruptAi;
   relationshipSetRef.current = relationshipSet;
 
+  useEffect(() => {
+    onTranscribingChange?.(transcribing);
+  }, [transcribing, onTranscribingChange]);
+
   const latestAiMessage = [...messages].reverse().find((m) => m.role === 'ai') || null;
   const activeOverlayText = streamingAiText || latestAiMessage?.text || '';
   const activeOverlayKey = streamingAiText ? 'streaming_ai' : latestAiMessage?.id || 'none';
@@ -175,12 +181,12 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
       hideOverlayTimerRef.current = null;
     }
 
-    if (isThinking) {
+    if (isThinking || transcribing) {
       userDismissedDuringStreamRef.current = false;
     }
 
-    if (isTransitioning || isThinking) {
-      // Keep the center clear during chapter bloom or while thinking so newly formed traces shine
+    if (isTransitioning || isThinking || transcribing) {
+      // Keep the center clear during chapter bloom or while listening/thinking so 3D dust convergence shines
       setTalkOverlayVisible(false);
     } else if (userDismissedOverlay) {
       // Respect user clicking outside to view the 3D memory map even while AI is still speaking/streaming
@@ -192,7 +198,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
     return () => {
       if (hideOverlayTimerRef.current) clearTimeout(hideOverlayTimerRef.current);
     };
-  }, [isTransitioning, isAiSpeaking, streamingAiText, isThinking, userDismissedOverlay, latestAiMessage?.id]);
+  }, [isTransitioning, isAiSpeaking, streamingAiText, isThinking, transcribing, userDismissedOverlay, latestAiMessage?.id]);
 
 // Cleanup on unmount + track physical keystrokes (mute click transients + Esc to dismiss overlay)
 useEffect(() => {
@@ -908,17 +914,18 @@ return (
       </div>
     )}
 
-    {/* 4. Direction 1: Full-Width Bottom Light Horizon (Glow Edge) */}
+    {/* 4. Direction 1: Full-Width Bottom Light Horizon (Glow Edge + Living Ripple on Waiting) */}
     {(() => {
-      const horizonState = !liveMode
-        ? 'muted'
-        : effectiveUserTalking
-          ? 'talking'
-          : isThinking || transcribing
-            ? 'thinking'
+      const horizonState =
+        isThinking || transcribing
+          ? 'thinking'
+          : effectiveUserTalking && liveMode
+            ? 'talking'
             : isAiSpeaking
               ? 'ai'
-              : 'idle';
+              : !liveMode
+                ? 'muted'
+                : 'idle';
 
       const bloomOpacity =
         horizonState === 'muted'
@@ -928,7 +935,7 @@ return (
             : horizonState === 'ai'
               ? 0.52
               : horizonState === 'thinking'
-                ? 0.38
+                ? 0.48
                 : 0.22;
 
       const bloomScaleY =
@@ -937,22 +944,38 @@ return (
           : horizonState === 'ai'
             ? 0.82
             : horizonState === 'thinking'
-              ? 0.65
+              ? 0.78
               : 0.42;
 
       const lineOpacity =
         horizonState === 'muted' ? 0.14 : horizonState === 'talking' ? 0.95 : horizonState === 'ai' ? 0.75 : 0.42;
 
+      const isWaitingHorizon = horizonState === 'thinking';
+
       return (
         <div className={`light-horizon state-${horizonState}`}>
           <div
             className="light-horizon-bloom"
-            style={{
-              opacity: bloomOpacity,
-              transform: `scaleY(${bloomScaleY.toFixed(3)})`,
-            }}
+            style={
+              isWaitingHorizon
+                ? undefined
+                : {
+                    opacity: bloomOpacity,
+                    transform: `scaleY(${bloomScaleY.toFixed(3)})`,
+                  }
+            }
           />
-          <div className="light-horizon-line" style={{ opacity: lineOpacity }} />
+          {isWaitingHorizon && (
+            <>
+              <div className="light-horizon-ripple r1" />
+              <div className="light-horizon-ripple r2" />
+              <div className="light-horizon-wave-core" />
+            </>
+          )}
+          <div
+            className="light-horizon-line"
+            style={isWaitingHorizon ? undefined : { opacity: lineOpacity }}
+          />
         </div>
       );
     })()}

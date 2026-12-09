@@ -172,8 +172,8 @@ export function createJisuDemoSession(locale: 'ko' | 'en' = 'ko'): MemoryMapSess
         id: 'msg_demo_1',
         role: 'ai',
         text: isKo
-          ? '마지막의 아픈 빗소리에서 시작해, 같은 빗소리를 타고 처음 좋았던 봄비까지 거슬러 갈 준비가 되어 있어요. 기억의 잔상을 눌러 감각을 더 다듬거나, 바로 [이 기억들로 돌아가보기]를 시작해 볼까요?'
-          : 'Ready to travel backward from the final cold rain along the shared rain sound to the warm first meeting. Click any trace to refine senses or start [Return to these memories].',
+          ? '마지막의 아픈 기억에서 시작해, 그 너머에 남아 있던 따뜻한 시간까지 천천히 거슬러 갈 준비가 되어 있어요. 기억의 잔상을 눌러 감각을 더 다듬거나, 바로 [이 기억들로 돌아가보기]를 시작해 볼까요?'
+          : 'Ready to travel gently backward from the final painful moment to the warm memories still resting beneath it. Click any trace to refine senses or start [Return to these memories].',
         timestamp: now,
       },
     ],
