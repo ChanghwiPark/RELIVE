@@ -56,7 +56,7 @@ function extractJsonObject(raw) {
 /* ---------------- Gemini / OpenAI Callers ---------------- */
 let geminiCooldownUntil = 0;
 
-async function callGemini({ apiKey, model, systemInstruction, parts, expectJson = true, timeoutMs = 7500 }) {
+async function callGemini({ apiKey, model, systemInstruction, parts, contents, expectJson = true, timeoutMs = 7500 }) {
   if (Date.now() < geminiCooldownUntil) {
     throw new Error('Gemini temporarily in cooldown after 503');
   }
@@ -67,7 +67,7 @@ async function callGemini({ apiKey, model, systemInstruction, parts, expectJson 
 
   const body = {
     system_instruction: { parts: [{ text: systemInstruction }] },
-    contents: [{ role: 'user', parts }],
+    contents: Array.isArray(contents) && contents.length > 0 ? contents : [{ role: 'user', parts }],
     generationConfig: {
       temperature: 0.7,
       ...(expectJson ? { responseMimeType: 'application/json' } : {}),
@@ -102,8 +102,15 @@ async function callGemini({ apiKey, model, systemInstruction, parts, expectJson 
   return text;
 }
 
-async function callOpenAI({ apiKey, model, systemInstruction, userContent, expectJson = true }) {
+async function callOpenAI({ apiKey, model, systemInstruction, userContent, messages, expectJson = true }) {
   const modelName = model || process.env.OPENAI_MODEL || 'gpt-4o-mini';
+  const msgList =
+    Array.isArray(messages) && messages.length > 0
+      ? messages
+      : [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: userContent },
+        ];
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -115,10 +122,7 @@ async function callOpenAI({ apiKey, model, systemInstruction, userContent, expec
       temperature: 0.7,
       max_tokens: 450,
       ...(expectJson ? { response_format: { type: 'json_object' } } : {}),
-      messages: [
-        { role: 'system', content: systemInstruction },
-        { role: 'user', content: userContent },
-      ],
+      messages: msgList,
     }),
   });
 
@@ -363,6 +367,116 @@ function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = 
   return lines.join('\n');
 }
 
+/**
+ * Builds TRUE multi-turn chat messages ({ role: 'user' | 'assistant' }) so the LLM
+ * tracks pronouns, references ("그거", "거기", "그 사진"), and emotional flow naturally
+ * across the entire conversation instead of parsing a flat text dump!
+ */
+function buildMultiTurnPayload({
+  baseSystemPrompt,
+  locale = 'ko',
+  relationshipLabel,
+  focusedOrbId,
+  orbs = [],
+  history = [],
+  userText = '',
+  antiRepetitionChecklist = '',
+  streaming = false,
+}) {
+  const cleanUser = String(userText || '').trim();
+
+  const rawHist = Array.isArray(history) ? history.slice(-24) : [];
+  const trimmedHist =
+    rawHist.length > 0 &&
+    rawHist[rawHist.length - 1].role === 'user' &&
+    String(rawHist[rawHist.length - 1].text || '').trim() === cleanUser
+      ? rawHist.slice(0, -1)
+      : rawHist;
+
+  const compactOrbs = orbs.map((o) => ({
+    id: o.id,
+    title: o.title,
+    periodLabel: o.periodLabel || '',
+    valence: o.valence,
+    summary: o.summary || '',
+    photoSummary: o.photoSummary || '',
+    audioSummary: o.audioSummary || '',
+    cues: Array.isArray(o.cues)
+      ? o.cues.map((c) => (typeof c === 'string' ? c : `${c.category}:${c.label}${c.soundKey ? `[${c.soundKey}]` : ''}`))
+      : [],
+  }));
+
+  const formatReminder = streaming
+    ? `MANDATORY OUTPUT FORMAT EVERY TURN:
+1) Write your short, natural 1–2 sentence spoken reply in ${locale === 'en' ? 'ENGLISH ONLY (zero Korean characters)' : '자연스러운 한국어 존댓말(해요체)'}.
+2) On the VERY NEXT LINE, ALWAYS output the exact delimiter:
+<<<JSON>>>
+3) Immediately after <<<JSON>>>, output the valid JSON metadata object (NEVER omit <<<JSON>>> + JSON, even on simple turns!).`
+    : `MANDATORY OUTPUT: Return ONLY a valid JSON object matching the schema, with "reply" and all text fields in ${locale === 'en' ? 'ENGLISH ONLY (zero Korean characters)' : '자연스러운 한국어 존댓말(해요체)'}.`;
+
+  const fullSystem = `${baseSystemPrompt}
+${buildLanguageLock(locale)}
+
+=== CURRENT SESSION STATE ===
+Locale: ${locale === 'en' ? 'English' : 'Korean (자연스럽고 담백한 존댓말 해요체)'}
+Relationship context: ${relationshipLabel ? relationshipLabel : '(NOT YET IDENTIFIED)'}
+Focused memory ID: ${focusedOrbId || 'none'}
+Saved memories on map:
+${compactOrbs.length ? JSON.stringify(compactOrbs, null, 2) : '(none yet)'}
+
+=== CONVERSATION NOTES ===
+${antiRepetitionChecklist}
+
+${formatReminder}`;
+
+  const openaiMessages = [{ role: 'system', content: fullSystem }];
+  const geminiContents = [];
+
+  for (const m of trimmedHist) {
+    const txt = String(m.text || '').trim();
+    if (!txt) continue;
+    if (m.role === 'ai') {
+      openaiMessages.push({ role: 'assistant', content: txt });
+      geminiContents.push({ role: 'model', parts: [{ text: txt }] });
+    } else if (m.role === 'user') {
+      openaiMessages.push({ role: 'user', content: txt });
+      geminiContents.push({ role: 'user', parts: [{ text: txt }] });
+    } else if (m.role === 'system') {
+      openaiMessages.push({ role: 'user', content: `[Context note: ${txt}]` });
+      geminiContents.push({ role: 'user', parts: [{ text: `[Context note: ${txt}]` }] });
+    }
+  }
+
+  openaiMessages.push({ role: 'user', content: cleanUser });
+  geminiContents.push({ role: 'user', parts: [{ text: cleanUser }] });
+
+  openaiMessages.push({
+    role: 'system',
+    content: streaming
+      ? locale === 'en'
+        ? 'Reply directly to the user’s message above in 1–2 short natural ENGLISH sentences (zero Korean), then ALWAYS append a newline, <<<JSON>>>, and the valid metadata JSON.'
+        : '방금 사용자의 말과 앞선 대화 맥락을 자연스럽게 이어서 담백한 한국어 존댓말(1–2문장)로 답한 뒤, 반드시 줄바꿈 후 <<<JSON>>>과 메타데이터 JSON을 출력하세요.'
+      : locale === 'en'
+        ? 'Respond directly to the user’s message above in natural ENGLISH ONLY (zero Korean) inside the required JSON.'
+        : '방금 사용자의 말과 앞선 대화 맥락을 자연스럽게 이어서 담백한 한국어 존댓말(1–2문장)로 JSON을 출력하세요.',
+  });
+
+  const normalizedGemini = [];
+  for (const item of geminiContents) {
+    if (normalizedGemini.length === 0 && item.role === 'model') {
+      normalizedGemini.push({ role: 'user', parts: [{ text: '(conversation start)' }] });
+    }
+    const prev = normalizedGemini[normalizedGemini.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.parts.push({ text: item.parts[0].text });
+    } else {
+      normalizedGemini.push({ role: item.role, parts: [{ text: item.parts[0].text }] });
+    }
+  }
+
+  return { fullSystem, openaiMessages, geminiContents: normalizedGemini };
+}
+
 app.post('/api/chat', async (req, res) => {
   try {
     const keys = getKeys(req);
@@ -377,46 +491,33 @@ app.post('/api/chat', async (req, res) => {
       userText,
     });
 
-    const contextPrompt = `
-Locale: ${locale === 'en' ? 'English' : 'Korean (자연스럽고 다정한 존댓말해요체)'}
-Relationship context: ${relationshipLabel ? relationshipLabel : '(NOT YET IDENTIFIED)'}
-Currently focused orb ID (if user is enriching senses for a specific orb): ${focusedOrbId || 'none (open timeline recall)'}
+    const { fullSystem, openaiMessages, geminiContents } = buildMultiTurnPayload({
+      baseSystemPrompt: COGNITIVE_INTERVIEW_PROMPT,
+      locale,
+      relationshipLabel,
+      focusedOrbId,
+      orbs,
+      history,
+      userText,
+      antiRepetitionChecklist,
+      streaming: false,
+    });
 
-=== ANTI-REPETITION CHECKLIST & CONVERSATION STATE ===
-${antiRepetitionChecklist}
-
-Existing memory orbs on the map:
-${JSON.stringify(orbs, null, 2)}
-
-Recent dialogue:
-${history.map((m) => `${m.role}: ${m.text}`).join('\n')}
-
-User's latest message:
-"${userText}"
-
-${
-  locale === 'en'
-    ? 'FINAL REMINDER: Output your spoken reply AND all JSON text fields strictly in natural ENGLISH ONLY (zero Korean characters), even though earlier dialogue was in Korean.'
-    : 'FINAL REMINDER: 담백하고 자연스러운 한국어 존댓말(해요체)로 짧게(1–2문장) 답해 주세요.'
-}
-`;
-
-    const sysPrompt = `${COGNITIVE_INTERVIEW_PROMPT}\n${buildLanguageLock(locale)}`;
     let rawText = '';
     if (provider === 'openai' && keys.openai) {
       rawText = await callOpenAI({
         apiKey: keys.openai,
         model,
-        systemInstruction: sysPrompt,
-        userContent: contextPrompt,
+        messages: openaiMessages,
       });
     } else if (keys.gemini) {
       try {
         rawText = await callGemini({
           apiKey: keys.gemini,
           model,
-          systemInstruction: sysPrompt,
-          parts: [{ text: contextPrompt }],
+          systemInstruction: fullSystem,
+          contents: geminiContents,
+          expectJson: true,
         });
       } catch (gemErr) {
         console.warn('[/api/chat] Gemini failed, falling back to OpenAI:', gemErr.message);
@@ -424,8 +525,7 @@ ${
           rawText = await callOpenAI({
             apiKey: keys.openai,
             model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-            systemInstruction: sysPrompt,
-            userContent: contextPrompt,
+            messages: openaiMessages,
           });
         } else {
           throw gemErr;
@@ -435,8 +535,7 @@ ${
       rawText = await callOpenAI({
         apiKey: keys.openai,
         model,
-        systemInstruction: sysPrompt,
-        userContent: contextPrompt,
+        messages: openaiMessages,
       });
     } else {
       return res.status(503).json({ error: 'No LLM API key configured' });
@@ -457,10 +556,10 @@ ${
 const STREAMING_INTERVIEW_PROMPT = `${COGNITIVE_INTERVIEW_PROMPT}
 
 STREAMING OUTPUT FORMAT (OVERRIDE THE JSON-ONLY FORMAT ABOVE):
-1. Output the warm spoken reply FIRST as plain text (NO quotes, NO markdown, NO JSON keys before the spoken text). Keep it strictly 1–2 natural native Korean (or English) sentences so speech can start on the very first sentence.
-2. Immediately after the spoken reply, output the exact delimiter on a new line:
+1. Output the short, natural spoken reply FIRST as plain text (NO quotes, NO markdown, NO JSON keys before the spoken text).
+2. Immediately after the spoken reply, ALWAYS output the exact delimiter on a new line:
 <<<JSON>>>
-3. After <<<JSON>>>, output ONLY the valid JSON metadata object (same schema as above, omitting or duplicating "reply").
+3. After <<<JSON>>>, ALWAYS output the valid JSON metadata object (same schema as above). NEVER omit <<<JSON>>> + JSON.
 `;
 
 app.post('/api/chat-stream', async (req, res) => {
@@ -499,29 +598,17 @@ app.post('/api/chat-stream', async (req, res) => {
       userText,
     });
 
-    const contextPrompt = `
-Locale: ${locale === 'en' ? 'English' : 'Korean (자연스럽고 다정한 존댓말해요체)'}
-Relationship context: ${relationshipLabel ? relationshipLabel : '(NOT YET IDENTIFIED)'}
-Currently focused orb ID (if user is enriching senses for a specific orb): ${focusedOrbId || 'none (open timeline recall)'}
-
-=== ANTI-REPETITION CHECKLIST & CONVERSATION STATE ===
-${antiRepetitionChecklist}
-
-Existing memory orbs on the map:
-${JSON.stringify(orbs, null, 2)}
-
-Recent dialogue:
-${history.map((m) => `${m.role}: ${m.text}`).join('\n')}
-
-User's latest message:
-"${userText}"
-
-${
-  locale === 'en'
-    ? 'FINAL REMINDER: Output your spoken reply AND all JSON text fields strictly in natural ENGLISH ONLY (zero Korean characters), even though earlier dialogue was in Korean.'
-    : 'FINAL REMINDER: 담백하고 자연스러운 한국어 존댓말(해요체)로 짧게(1–2문장) 답해 주세요.'
-}
-`;
+    const { openaiMessages } = buildMultiTurnPayload({
+      baseSystemPrompt: STREAMING_INTERVIEW_PROMPT,
+      locale,
+      relationshipLabel,
+      focusedOrbId,
+      orbs,
+      history,
+      userText,
+      antiRepetitionChecklist,
+      streaming: true,
+    });
 
     const abortCtrl = new AbortController();
     res.on('close', () => {
@@ -537,12 +624,9 @@ ${
       signal: abortCtrl.signal,
       body: JSON.stringify({
         model: model || process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        temperature: 0.68,
+        temperature: 0.65,
         stream: true,
-        messages: [
-          { role: 'system', content: `${STREAMING_INTERVIEW_PROMPT}\n${buildLanguageLock(locale)}` },
-          { role: 'user', content: contextPrompt },
-        ],
+        messages: openaiMessages,
       }),
     });
 
@@ -681,12 +765,29 @@ ${
 });
 
 /* ---------------- Option 2: OpenAI Realtime API WebRTC Ephemeral Session (/api/realtime/session) ---------------- */
-function buildRealtimeInstructions(locale = 'ko', relationshipLabel = '', orbs = []) {
+function buildRealtimeInstructions(locale = 'ko', relationshipLabel = '', orbs = [], history = []) {
   const isEn = locale === 'en';
   const orbList =
     orbs.length > 0
-      ? orbs.map((o) => `- [${o.id}] "${o.title}" (${o.valence})`).join('\n')
+      ? orbs
+          .map((o) => {
+            const parts = [`[${o.id}] "${o.title}" (${o.valence})`];
+            if (o.summary) parts.push(`summary: ${o.summary}`);
+            if (o.photoSummary) parts.push(`photo: ${o.photoSummary}`);
+            if (o.audioSummary) parts.push(`audio: ${o.audioSummary}`);
+            if (Array.isArray(o.cues) && o.cues.length) parts.push(`cues: ${o.cues.join(', ')}`);
+            return `- ${parts.join(' | ')}`;
+          })
+          .join('\n')
       : '(none yet)';
+
+  const recentHistText =
+    Array.isArray(history) && history.length > 0
+      ? history
+          .slice(-12)
+          .map((m) => `${m.role === 'ai' ? 'Guide' : 'User'}: ${m.text}`)
+          .join('\n')
+      : '(conversation just started)';
 
   if (isEn) {
     return `
@@ -703,6 +804,8 @@ TOOLS (sync quietly in the background while talking):
 - Current person: ${relationshipLabel ? `"${relationshipLabel}"` : '(not yet named)'}
 - Saved memories:
 ${orbList}
+- Recent dialogue so far:
+${recentHistText}
 - When they name/correct who the person is, call "identify_person" and ask simply what scene comes to mind.
 - Whenever they describe a distinct moment/scene, call "create_memory_trace" right away.
 - When they mention a sensory detail on the current scene, call "add_sensory_cues".
@@ -726,6 +829,8 @@ ${orbList}
 - 현재 인물: ${relationshipLabel ? `"${relationshipLabel}"` : '(아직 미정)'}
 - 저장된 기억:
 ${orbList}
+- 직전 대화 흐름:
+${recentHistText}
 - 인물을 말하거나 정정하면 바로 "identify_person"을 호출하고 자연스럽게 어떤 장면이 떠오르는지 물어보세요.
 - 새로운 장면이나 다른 날 이야기를 꺼내면 바로 "create_memory_trace"를 호출하세요.
 - 같은 장면에 분위기나 감각 이야기가 더해지면 "add_sensory_cues"를 호출하세요.
@@ -846,6 +951,7 @@ app.post('/api/realtime/session', async (req, res) => {
       locale = 'ko',
       relationshipLabel = '',
       orbs = [],
+      history = [],
     } = req.body || {};
 
     // Map deprecated beta preview IDs to current GA Realtime model IDs
@@ -866,7 +972,7 @@ app.post('/api/realtime/session', async (req, res) => {
         session: {
           type: 'realtime',
           model,
-          instructions: buildRealtimeInstructions(locale, relationshipLabel, orbs),
+          instructions: buildRealtimeInstructions(locale, relationshipLabel, orbs, history),
           audio: {
             input: {
               transcription: {

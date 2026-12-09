@@ -188,14 +188,29 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
   // Enter Fullscreen API on mount & exit gracefully on unmount
   useEffect(() => {
-    const el = stageRef.current || document.documentElement;
-    if (el.requestFullscreen && !document.fullscreenElement) {
-      el.requestFullscreen().catch(() => {});
-    }
+    let active = true;
+    let enteredFullscreen = false;
+    const fsTimer = window.setTimeout(() => {
+      if (!active) return;
+      const el = stageRef.current || document.documentElement;
+      if (el.requestFullscreen && !document.fullscreenElement) {
+        el.requestFullscreen()
+          .then(() => {
+            if (active) enteredFullscreen = true;
+          })
+          .catch(() => {});
+      } else if (document.fullscreenElement) {
+        enteredFullscreen = true;
+      }
+    }, 80);
 
     const onFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        enteredFullscreen = true;
+        return;
+      }
       // User pressed Esc to exit fullscreen during active journey -> ask "정말 멈출까요?"
-      if (!document.fullscreenElement && !cancelledRef.current && !completedRef.current && !confirmOpenRef.current) {
+      if (enteredFullscreen && active && !cancelledRef.current && !completedRef.current && !confirmOpenRef.current) {
         triggerStopPrompt();
       }
     };
@@ -211,9 +226,11 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
+      active = false;
+      clearTimeout(fsTimer);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keydown', onKeyDown);
-      if (document.fullscreenElement) {
+      if (enteredFullscreen && document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       }
     };
@@ -229,42 +246,53 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
     if (!SpeechRec) return;
 
+    let active = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rec: any = new SpeechRec();
-    rec.lang = locale === 'ko' ? 'ko-KR' : 'en-US';
-    rec.continuous = true;
-    rec.interimResults = true;
+    let rec: any = null;
 
-    rec.onresult = (event: { resultIndex: number; results: ArrayLike<{ 0: { transcript: string } }> }) => {
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript.trim();
-        if (!transcript) continue;
-        // Explicitly ignore soft reactions
-        if (REACTION_ONLY.test(transcript)) continue;
-        if (STOP_KEYWORDS.test(transcript) && !confirmOpenRef.current && !completedRef.current) {
-          triggerStopPrompt();
+    // Slight defer prevents React StrictMode double-mount from opening/closing mic SpeechRecognition at t=0ms
+    const startTimer = window.setTimeout(() => {
+      if (!active) return;
+      rec = new SpeechRec();
+      rec.lang = locale === 'ko' ? 'ko-KR' : 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+
+      rec.onresult = (event: { resultIndex: number; results: ArrayLike<{ 0: { transcript: string } }> }) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript.trim();
+          if (!transcript) continue;
+          // Explicitly ignore soft reactions
+          if (REACTION_ONLY.test(transcript)) continue;
+          if (STOP_KEYWORDS.test(transcript) && !confirmOpenRef.current && !completedRef.current) {
+            triggerStopPrompt();
+          }
         }
-      }
-    };
+      };
 
-    rec.onend = () => {
-      if (!cancelledRef.current && !completedRef.current) {
-        try {
-          rec.start();
-        } catch {}
-      }
-    };
+      rec.onend = () => {
+        if (active && !cancelledRef.current && !completedRef.current) {
+          try {
+            rec.start();
+          } catch {}
+        }
+      };
 
-    recognitionRef.current = rec;
-    try {
-      rec.start();
-    } catch {}
+      recognitionRef.current = rec;
+      try {
+        rec.start();
+      } catch {}
+    }, 240);
 
     return () => {
-      try {
-        rec.onend = null;
-        rec.stop();
-      } catch {}
+      active = false;
+      clearTimeout(startTimer);
+      if (rec) {
+        try {
+          rec.onend = null;
+          rec.stop();
+        } catch {}
+      }
       recognitionRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -313,13 +341,35 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
   // Main Stage 3 Reverse-Playback Director
   useEffect(() => {
-    cancelledRef.current = false;
-    completedRef.current = false;
+    let disposed = false;
+    let started = false;
+    const isAborted = () => disposed || cancelledRef.current;
+
+    const waitSafe = async (ms: number) => {
+      let remaining = ms;
+      while (remaining > 0) {
+        if (isAborted()) return false;
+        if (!pausedRef.current && !confirmOpenRef.current) {
+          const slice = Math.min(200, remaining);
+          await new Promise((r) => setTimeout(r, slice));
+          remaining -= slice;
+        } else {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      return !isAborted();
+    };
 
     const run = async () => {
+      started = true;
+      cancelledRef.current = false;
+      completedRef.current = false;
+
       await soundscapeEngine.init(false);
+      if (isAborted()) return;
       // Start the continuous emotional film-score BGM immediately so Stage 3 NEVER opens in stark silence!
       await soundscapeEngine.startJourneyScore('intro', 2.4);
+      if (isAborted()) return;
 
       // 1. Intro: "천천히 눈을 감아 주세요" while crafting the cohesive storyline script in the background
       const storylinePromise =
@@ -332,15 +382,17 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       hapticEngine.trigger('slow-breath', config);
       soundscapeEngine.duckJourneyScore(true);
       await narrationEngine.speak(t.journey.closeEyesGuide, config, locale);
+      if (isAborted()) return;
       soundscapeEngine.duckJourneyScore(false);
-      if (!(await waitWhilePaused(2200))) return;
+      if (!(await waitSafe(2200))) return;
       setCaption('');
 
       const aiStoryline = await storylinePromise;
+      if (isAborted()) return;
 
       // 2. Walk backward through memories along one cohesive emotional storyline
       for (let i = 0; i < reverseQueue.length; i++) {
-        if (cancelledRef.current) return;
+        if (isAborted()) return;
         const orb = reverseQueue[i];
         const prevOrb = i > 0 ? reverseQueue[i - 1] : null;
         const nextOrb = i + 1 < reverseQueue.length ? reverseQueue[i + 1] : null;
@@ -383,13 +435,14 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
           }),
           narrationEngine.speak(sceneNarration, config, locale),
         ]);
+        if (isAborted()) return;
         soundscapeEngine.duckJourneyScore(false);
 
         if (atmo.hapticFlavor !== 'none') {
           hapticEngine.trigger(atmo.hapticFlavor, config);
         }
 
-        if (!(await waitWhilePaused(1600))) return;
+        if (!(await waitSafe(1600))) return;
         setCaption('');
 
         const totalSec =
@@ -402,12 +455,12 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
         // First portion of memory
         const firstHalfMs = Math.max(2500, (totalSec - jCutSec - silenceMidSec) * 500);
-        if (!(await waitWhilePaused(firstHalfMs))) return;
+        if (!(await waitSafe(firstHalfMs))) return;
 
         // Intentional quiet breath dip inside good memories
         if (silenceMidSec > 0) {
           soundscapeEngine.dimAll(0.18, 1.8);
-          if (!(await waitWhilePaused(silenceMidSec * 1000))) return;
+          if (!(await waitSafe(silenceMidSec * 1000))) return;
           soundscapeEngine.restoreAll(2.2);
           if (atmo.hapticFlavor !== 'none') {
             hapticEngine.trigger(atmo.hapticFlavor, config);
@@ -415,7 +468,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
         }
 
         // Second portion before J-cut
-        if (!(await waitWhilePaused(firstHalfMs))) return;
+        if (!(await waitSafe(firstHalfMs))) return;
 
         // Prepare smooth sonic transition to the next chapter in the storyline
         if (nextOrb) {
@@ -427,36 +480,38 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
               isJCutPreEntry: true,
               fadeSec: jCutSec,
             });
-            if (!(await waitWhilePaused(jCutSec * 1000))) return;
+            if (!(await waitSafe(jCutSec * 1000))) return;
           } else {
             hapticEngine.trigger('transition', config);
-            if (!(await waitWhilePaused(1600))) return;
+            if (!(await waitSafe(1600))) return;
           }
         }
       }
 
       // 3. Ending: layers disappear one by one -> silence -> live room mic fade-in -> "천천히 눈을 떠도 괜찮아요"
-      if (cancelledRef.current) return;
+      if (isAborted()) return;
       setCaption(t.journey.fadingOut);
       await soundscapeEngine.fadeOutLayersSequentially(1.7);
+      if (isAborted()) return;
       setCaption('');
 
       setLightTransitionType('mist-dissolve');
       setLightTransitionKey('silence');
       setPhase('silence');
-      if (!(await waitWhilePaused(Math.max(2000, config.soundscape.silenceGapSec * 1000)))) return;
+      if (!(await waitSafe(Math.max(2000, config.soundscape.silenceGapSec * 1000)))) return;
 
       setLightTransitionType('room-open');
       setLightTransitionKey('room-return');
       setPhase('room-return');
       setCaption(t.journey.roomFadeIn);
       await soundscapeEngine.fadeInRoomAmbience(config, 2.8);
+      if (isAborted()) return;
       hapticEngine.trigger('slow-breath', config);
-      if (!(await waitWhilePaused(2600))) return;
+      if (!(await waitSafe(2600))) return;
 
       setCaption(t.journey.openEyesGuide);
       await narrationEngine.speak(t.journey.openEyesGuide, config, locale);
-      if (!(await waitWhilePaused(2400))) return;
+      if (!(await waitSafe(2400))) return;
 
       soundscapeEngine.stopRoomAmbience(1.6);
       completedRef.current = true;
@@ -466,12 +521,19 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       onComplete();
     };
 
-    run();
+    // Defer 60ms so React 18 StrictMode's synthetic mount-unmount cycle NEVER starts double TTS/BGM or triggers stray fadeOutAllAndStop!
+    const startTimer = window.setTimeout(() => {
+      if (!disposed) run();
+    }, 60);
 
     return () => {
-      cancelledRef.current = true;
-      narrationEngine.stop();
-      soundscapeEngine.fadeOutAllAndStop(0.8);
+      disposed = true;
+      clearTimeout(startTimer);
+      if (started) {
+        cancelledRef.current = true;
+        narrationEngine.stop();
+        soundscapeEngine.fadeOutAllAndStop(0.8);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

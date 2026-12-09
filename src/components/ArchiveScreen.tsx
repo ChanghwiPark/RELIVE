@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { MemoryMapSession } from '../types/memory';
@@ -14,60 +14,71 @@ interface ArchiveScreenProps {
   onGoHome: () => void;
 }
 
-interface SkyNode {
-  x: number;
-  y: number;
+interface WorldNode {
+  x: number; // world px relative to canvas center (0, 0)
+  y: number; // world px relative to canvas center (0, 0)
   scale: number;
   depth: number;
   showTitleAlways: boolean;
 }
 
-function computeSinglePageSky(count: number): SkyNode[] {
+/**
+ * Infinite-canvas Obsidian-style constellation layout in world-space pixels.
+ * Slot 0 is the center "+" node at (0, 0); saved sessions expand gracefully outward
+ * with generous breathing room so clusters NEVER crowd or smear into each other.
+ */
+function computeInfiniteSky(count: number): WorldNode[] {
   if (count === 0) return [];
   if (count === 1) {
-    return [{ x: 50, y: 48, scale: 1.05, depth: 0, showTitleAlways: true }];
+    return [{ x: 0, y: 0, scale: 1.0, depth: 0, showTitleAlways: false }];
   }
   if (count === 2) {
     return [
-      { x: 35, y: 45, scale: 1.0, depth: 0, showTitleAlways: true },
-      { x: 64, y: 52, scale: 0.92, depth: 0.15, showTitleAlways: true },
+      { x: -150, y: -8, scale: 1.0, depth: 0, showTitleAlways: false },
+      { x: 145, y: 10, scale: 0.98, depth: 0, showTitleAlways: true },
     ];
   }
   if (count === 3) {
     return [
-      { x: 26, y: 48, scale: 0.96, depth: 0, showTitleAlways: true },
-      { x: 51, y: 39, scale: 1.02, depth: 0.05, showTitleAlways: true },
-      { x: 74, y: 53, scale: 0.88, depth: 0.2, showTitleAlways: true },
+      { x: 0, y: -14, scale: 0.96, depth: 0, showTitleAlways: false },
+      { x: -235, y: 22, scale: 0.98, depth: 0.05, showTitleAlways: true },
+      { x: 240, y: -18, scale: 0.94, depth: 0.12, showTitleAlways: true },
+    ];
+  }
+  if (count === 4) {
+    return [
+      { x: 0, y: -10, scale: 0.94, depth: 0, showTitleAlways: false },
+      { x: -255, y: -72, scale: 0.96, depth: 0.04, showTitleAlways: true },
+      { x: 260, y: -32, scale: 0.94, depth: 0.1, showTitleAlways: true },
+      { x: -14, y: 178, scale: 0.94, depth: 0.14, showTitleAlways: true },
     ];
   }
 
   const GOLDEN_ANGLE = 2.39996323;
-  const nodes: SkyNode[] = [];
+  const nodes: WorldNode[] = [{ x: 0, y: 0, scale: 0.94, depth: 0, showTitleAlways: false }];
 
-  for (let i = 0; i < count; i++) {
-    const t = count <= 1 ? 0 : i / (count - 1);
-    const angle = i * GOLDEN_ANGLE - 0.65;
-    const r = Math.sqrt((i + 0.55) / (count + 0.25));
-    const x = 48 + Math.cos(angle) * r * 38;
-    const y = 48 + Math.sin(angle) * r * 33;
-
-    const densityFactor = count <= 5 ? 0.92 : count <= 8 ? 0.82 : count <= 14 ? 0.72 : 0.6;
-    const scale = Math.max(0.42, densityFactor * (1.06 - t * 0.42));
-    const showTitleAlways = count <= 6 || i < 4;
+  for (let i = 1; i < count; i++) {
+    const t = count <= 2 ? 0 : (i - 1) / (count - 2);
+    const angle = i * GOLDEN_ANGLE - 0.55;
+    const radius = 185 + Math.sqrt(i) * 165;
+    const x = Math.cos(angle) * radius * 1.12;
+    const y = Math.sin(angle) * radius * 0.84;
+    const scale = Math.max(0.78, 0.98 - t * 0.16);
 
     nodes.push({
-      x: Math.max(11, Math.min(87, x)),
-      y: Math.max(18, Math.min(82, y)),
+      x,
+      y,
       scale,
-      depth: t,
-      showTitleAlways,
+      depth: t * 0.65,
+      showTitleAlways: true,
     });
   }
 
-  const minGapX = count <= 6 ? 19 : count <= 10 ? 15 : 12;
-  const minGapY = count <= 6 ? 24 : count <= 10 ? 19 : 15;
+  // Elastic repulsion in world px: close & intimate constellation without muddy overlap
+  const minGapX = 250;
+  const minGapY = 188;
 
-  for (let iter = 0; iter < 18; iter++) {
+  for (let iter = 0; iter < 24; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const dx = nodes[j].x - nodes[i].x;
@@ -76,14 +87,20 @@ function computeSinglePageSky(count: number): SkyNode[] {
         const ny = dy / minGapY;
         const dist = Math.hypot(nx, ny);
         if (dist < 1) {
-          const push = (1 - dist) * 0.42;
+          const push = (1 - dist) * 0.45;
           const angle = dist > 0.001 ? Math.atan2(ny, nx) : (i + j) * 1.1;
           const px = Math.cos(angle) * push * minGapX;
           const py = Math.sin(angle) * push * minGapY;
-          nodes[i].x = Math.max(10, Math.min(86, nodes[i].x - px));
-          nodes[i].y = Math.max(18, Math.min(82, nodes[i].y - py));
-          nodes[j].x = Math.max(10, Math.min(86, nodes[j].x + px));
-          nodes[j].y = Math.max(18, Math.min(82, nodes[j].y + py));
+          if (i === 0) {
+            // Keep "+" gently anchored near origin
+            nodes[j].x += px * 1.6;
+            nodes[j].y += py * 1.6;
+          } else {
+            nodes[i].x -= px;
+            nodes[i].y -= py;
+            nodes[j].x += px;
+            nodes[j].y += py;
+          }
         }
       }
     }
@@ -91,6 +108,9 @@ function computeSinglePageSky(count: number): SkyNode[] {
 
   return nodes;
 }
+
+const MIN_ZOOM = 0.36;
+const MAX_ZOOM = 1.65;
 
 export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
   sessions,
@@ -113,17 +133,109 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
     overTrash: boolean;
   } | null>(null);
 
-  const trashZoneRef = useRef<HTMLDivElement | null>(null);
+  // Infinite canvas camera (pan in screen px + zoom)
+  const defaultZoom = sessions.length <= 4 ? 1 : sessions.length <= 8 ? 0.9 : 0.78;
+  const [camera, setCamera] = useState<{ x: number; y: number; zoom: number }>({
+    x: 0,
+    y: 0,
+    zoom: defaultZoom,
+  });
+  const [isPanning, setIsPanning] = useState(false);
+  const [smoothCamera, setSmoothCamera] = useState(false);
 
-  // Slot 0 near center is the label-less floating "+" orb
-  const allNodes = useMemo(() => computeSinglePageSky(sessions.length + 1), [sessions.length]);
-  const plusNode = allNodes[0] || { x: 50, y: 48, scale: 1, depth: 0, showTitleAlways: false };
+  const skyRef = useRef<HTMLDivElement | null>(null);
+  const trashZoneRef = useRef<HTMLDivElement | null>(null);
+  const panStartRef = useRef<{ pointerId: number; startX: number; startY: number; camX: number; camY: number } | null>(
+    null
+  );
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+
+  // Slot 0 near origin is the label-less floating "+" orb
+  const allNodes = useMemo(() => computeInfiniteSky(sessions.length + 1), [sessions.length]);
+  const plusNode = allNodes[0] || { x: 0, y: 0, scale: 1, depth: 0, showTitleAlways: false };
   const sessionNodes = allNodes.slice(1);
+
+  // Non-passive wheel listener: Mac trackpad pinch (ctrlKey/metaKey) zooms around cursor; two-finger scroll pans smoothly!
+  useEffect(() => {
+    const el = skyRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setSmoothCamera(false);
+      const cur = cameraRef.current;
+
+      if (e.ctrlKey || e.metaKey) {
+        // Cursor-anchored smooth zoom (Mac trackpad pinch or Cmd/Ctrl + wheel)
+        const rect = el.getBoundingClientRect();
+        const cx = e.clientX - (rect.left + rect.width / 2);
+        const cy = e.clientY - (rect.top + rect.height / 2);
+        const factor = Math.exp(-e.deltaY * 0.0085);
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cur.zoom * factor));
+        const ratio = nextZoom / cur.zoom;
+        const nextX = cx - (cx - cur.x) * ratio;
+        const nextY = cy - (cy - cur.y) * ratio;
+        setCamera({ x: nextX, y: nextY, zoom: nextZoom });
+      } else {
+        // Two-finger trackpad pan across the infinite memory sky
+        setCamera({
+          x: cur.x - e.deltaX,
+          y: cur.y - e.deltaY,
+          zoom: cur.zoom,
+        });
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     const nx = e.clientX / window.innerWidth - 0.5;
     const ny = e.clientY / window.innerHeight - 0.5;
     setParallax({ x: nx, y: ny });
+  };
+
+  const handleSkyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    setSmoothCamera(false);
+    setIsPanning(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    panStartRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      camX: cameraRef.current.x,
+      camY: cameraRef.current.y,
+    };
+  };
+
+  const handleSkyPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const ps = panStartRef.current;
+    if (!ps || ps.pointerId !== e.pointerId) return;
+    setCamera((prev) => ({
+      ...prev,
+      x: ps.camX + (e.clientX - ps.startX),
+      y: ps.camY + (e.clientY - ps.startY),
+    }));
+  };
+
+  const handleSkyPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const ps = panStartRef.current;
+    if (!ps || ps.pointerId !== e.pointerId) return;
+    panStartRef.current = null;
+    setIsPanning(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handleRecenter = () => {
+    setSmoothCamera(true);
+    setCamera({ x: 0, y: 0, zoom: defaultZoom });
   };
 
   const isPointOverTrash = (clientX: number, clientY: number): boolean => {
@@ -183,6 +295,7 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
   };
 
   const isDraggingAny = Boolean(drag?.moved);
+  const hasHoveredSession = Boolean(hoveredId && hoveredId !== '__plus__' && !isDraggingAny && !isPanning);
 
   return (
     <main
@@ -224,299 +337,356 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
         </p>
       </div>
 
-      {/* Single-Page Living Depth Constellation Sky */}
+      {/* Infinite Pan & Zoom Living Constellation Canvas */}
       <div
+        ref={skyRef}
+        onPointerDown={handleSkyPointerDown}
+        onPointerMove={handleSkyPointerMove}
+        onPointerUp={handleSkyPointerUp}
+        onPointerCancel={handleSkyPointerUp}
+        onDoubleClick={handleRecenter}
         style={{
           position: 'relative',
           flex: 1,
           width: '100%',
-          maxWidth: '1360px',
-          margin: '0 auto',
+          overflow: 'visible',
+          cursor: isPanning ? 'grabbing' : 'grab',
+          touchAction: 'none',
+          userSelect: 'none',
         }}
       >
-        {/* Whisper-thin constellation filament */}
-        {sessionNodes.length >= 2 && (
-          <svg
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            style={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              pointerEvents: 'none',
-              opacity: isDraggingAny ? 0.08 : 0.18,
-              transition: 'opacity 0.45s ease',
-            }}
-          >
-            <path
-              d={sessionNodes.map((n, i) => `${i === 0 ? 'M' : 'L'} ${n.x} ${n.y}`).join(' ')}
-              fill="none"
-              stroke="rgba(245, 240, 230, 0.24)"
-              strokeWidth="0.16"
-              strokeDasharray="0.9 1.8"
-            />
-          </svg>
-        )}
-
-        {/* Label-less Floating "+" Orb inside the constellation */}
-        {(() => {
-          const px = parallax.x * -14;
-          const py = parallax.y * -10;
-          const isPlusHover = hoveredId === '__plus__';
-          return (
-            <button
-              type="button"
-              aria-label={locale === 'ko' ? '새로운 기억 만들기' : 'Create new memory'}
-              title={locale === 'ko' ? '새로운 기억 만들기' : 'Create new memory'}
-              className="archive-cluster fade-in-blur"
+        {/* Transformed Infinite World Layer centered at (50%, 50%) */}
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            width: 0,
+            height: 0,
+            transform: `translate3d(${camera.x.toFixed(1)}px, ${camera.y.toFixed(1)}px, 0) scale(${camera.zoom.toFixed(3)})`,
+            transformOrigin: '0 0',
+            transition: smoothCamera ? 'transform 0.42s cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+            willChange: 'transform',
+          }}
+        >
+          {/* Whisper-thin constellation filament in world coordinates */}
+          {sessionNodes.length >= 2 && (
+            <svg
               style={{
-                all: 'unset',
-                cursor: 'pointer',
                 position: 'absolute',
-                left: `calc(${plusNode.x}% + ${px.toFixed(1)}px)`,
-                top: `calc(${plusNode.y}% + ${py.toFixed(1)}px)`,
-                transform: `translate(-50%, -50%) scale(${isPlusHover ? 1.12 : Math.max(0.85, plusNode.scale)})`,
-                opacity: isDraggingAny ? 0.32 : 0.96,
-                zIndex: isPlusHover ? 35 : 22,
-                transition: 'transform 0.45s cubic-bezier(0.3,1,0.4,1), opacity 0.4s ease',
-              }}
-              onMouseEnter={() => setHoveredId('__plus__')}
-              onMouseLeave={() => setHoveredId((curr) => (curr === '__plus__' ? null : curr))}
-              onClick={(e) => {
-                e.stopPropagation();
-                onCreateNew();
+                left: 0,
+                top: 0,
+                width: '1px',
+                height: '1px',
+                overflow: 'visible',
+                pointerEvents: 'none',
+                opacity: isDraggingAny ? 0.06 : hasHoveredSession ? 0.05 : 0.18,
+                transition: 'opacity 0.45s ease',
               }}
             >
-              <span
+              <path
+                d={sessionNodes.map((n, i) => `${i === 0 ? 'M' : 'L'} ${n.x} ${n.y}`).join(' ')}
+                fill="none"
+                stroke="rgba(245, 240, 230, 0.24)"
+                strokeWidth="1.2"
+                strokeDasharray="5 10"
+              />
+            </svg>
+          )}
+
+          {/* Label-less Floating "+" Orb inside the constellation */}
+          {(() => {
+            const px = isPanning ? 0 : parallax.x * -14;
+            const py = isPanning ? 0 : parallax.y * -10;
+            const isPlusHover = hoveredId === '__plus__';
+            return (
+              <button
+                type="button"
+                aria-label={locale === 'ko' ? '새로운 기억 만들기' : 'Create new memory'}
+                title={locale === 'ko' ? '새로운 기억 만들기' : 'Create new memory'}
+                className="archive-cluster fade-in-blur"
                 style={{
-                  position: 'relative',
-                  width: '74px',
-                  height: '74px',
-                  borderRadius: '2px',
-                  display: 'grid',
-                  placeItems: 'center',
-                  color: 'var(--ink)',
-                  background: 'rgba(20, 16, 13, 0.36)',
-                  border: '1px solid rgba(245, 240, 230, 0.28)',
-                  boxShadow: '0 0 40px 6px rgba(216, 190, 152, 0.16)',
-                  backdropFilter: 'blur(12px)',
-                  WebkitBackdropFilter: 'blur(12px)',
+                  all: 'unset',
+                  cursor: 'pointer',
+                  position: 'absolute',
+                  left: `${(plusNode.x + px).toFixed(1)}px`,
+                  top: `${(plusNode.y + py).toFixed(1)}px`,
+                  transform: `translate(-50%, -50%) scale(${
+                    isPlusHover ? 1.12 : hasHoveredSession ? 0.88 : Math.max(0.85, plusNode.scale)
+                  })`,
+                  opacity: isDraggingAny ? 0.28 : hasHoveredSession ? 0.24 : 0.96,
+                  filter: hasHoveredSession ? 'blur(2.2px)' : 'none',
+                  zIndex: isPlusHover ? 35 : 22,
+                  transition: 'transform 0.45s cubic-bezier(0.3,1,0.4,1), opacity 0.45s ease, filter 0.45s ease',
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseEnter={() => setHoveredId('__plus__')}
+                onMouseLeave={() => setHoveredId((curr) => (curr === '__plus__' ? null : curr))}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCreateNew();
                 }}
               >
-                <Plus size={22} strokeWidth={1.4} />
-              </span>
-            </button>
-          );
-        })()}
+                <span
+                  style={{
+                    position: 'relative',
+                    width: '74px',
+                    height: '74px',
+                    borderRadius: '2px',
+                    display: 'grid',
+                    placeItems: 'center',
+                    color: 'var(--ink)',
+                    background: 'rgba(20, 16, 13, 0.36)',
+                    border: '1px solid rgba(245, 240, 230, 0.28)',
+                    boxShadow: '0 0 40px 6px rgba(216, 190, 152, 0.16)',
+                    backdropFilter: 'blur(12px)',
+                    WebkitBackdropFilter: 'blur(12px)',
+                  }}
+                >
+                  <Plus size={22} strokeWidth={1.4} />
+                </span>
+              </button>
+            );
+          })()}
 
-        {/* Every Saved Memory Cluster: Click to Enter Dialogue · Drag to Trash to Delete */}
-        {sessions.map((session, idx) => {
-          const node = sessionNodes[idx];
-          if (!node) return null;
+          {/* Every Saved Memory Cluster: Hover Focus Dimming + Inner Shard Unfold · Click to Enter · Drag to Trash */}
+          {sessions.map((session, idx) => {
+            const node = sessionNodes[idx];
+            if (!node) return null;
 
-          const goodOrbs = session.orbs.filter((o) => o.valence === 'good');
-          const painOrbs = session.orbs.filter((o) => o.valence === 'pain');
-          const isHovered = hoveredId === session.id;
-          const isDraggingThis = drag?.sessionId === session.id && drag.moved;
-          const overTrash = Boolean(isDraggingThis && drag?.overTrash);
-          const sampleFrags = session.orbs.flatMap((o) => o.wordFragments).slice(0, 3);
+            const goodOrbs = session.orbs.filter((o) => o.valence === 'good');
+            const painOrbs = session.orbs.filter((o) => o.valence === 'pain');
+            const isHovered = hoveredId === session.id && !isPanning;
+            const isDimmedByOtherHover = hasHoveredSession && !isHovered;
+            const isDraggingThis = drag?.sessionId === session.id && drag.moved;
+            const overTrash = Boolean(isDraggingThis && drag?.overTrash);
+            const sampleFrags = session.orbs.flatMap((o) => o.wordFragments).slice(0, 3);
 
-          const depthFactor = 1 - node.depth * 0.65;
-          const px = isDraggingThis ? 0 : parallax.x * -16 * depthFactor;
-          const py = isDraggingThis ? 0 : parallax.y * -12 * depthFactor;
-          const dragDx = isDraggingThis ? drag!.dx : 0;
-          const dragDy = isDraggingThis ? drag!.dy : 0;
+            const depthFactor = 1 - node.depth * 0.55;
+            const px = isDraggingThis || isPanning ? 0 : parallax.x * -16 * depthFactor;
+            const py = isDraggingThis || isPanning ? 0 : parallax.y * -12 * depthFactor;
+            const dragDx = isDraggingThis ? drag!.dx / camera.zoom : 0;
+            const dragDy = isDraggingThis ? drag!.dy / camera.zoom : 0;
 
-          const activeScale = overTrash
-            ? 0.58
-            : isDraggingThis
-              ? Math.max(0.84, node.scale)
-              : isHovered
-                ? Math.max(node.scale * 1.12, 0.88)
-                : node.scale;
+            const activeScale = overTrash
+              ? 0.58
+              : isDraggingThis
+                ? Math.max(0.86, node.scale)
+                : isHovered
+                  ? Math.max(node.scale * 1.14, 1.04)
+                  : isDimmedByOtherHover
+                    ? node.scale * 0.93
+                    : node.scale;
 
-          const depthOpacity = overTrash
-            ? 0.65
-            : isDraggingThis || isHovered
-              ? 1
-              : isDraggingAny
-                ? 0.38
-                : 1 - node.depth * 0.28;
+            const depthOpacity = overTrash
+              ? 0.65
+              : isDraggingThis || isHovered
+                ? 1
+                : isDraggingAny
+                  ? 0.34
+                  : isDimmedByOtherHover
+                    ? 0.2
+                    : 1 - node.depth * 0.24;
 
-          const depthBlur =
-            isDraggingThis || isHovered ? 0 : node.depth > 0.65 ? (node.depth - 0.65) * 2.2 : 0;
+            const depthBlur =
+              isDraggingThis || isHovered
+                ? 0
+                : isDimmedByOtherHover
+                  ? 2.8
+                  : node.depth > 0.65
+                    ? (node.depth - 0.65) * 2.0
+                    : 0;
 
-          const titleVisible = !isDraggingThis && (node.showTitleAlways || isHovered);
+            const titleVisible = !isDraggingThis && (node.showTitleAlways || isHovered);
 
-          return (
-            <div
-              key={session.id}
-              className="archive-cluster fade-in-blur"
-              style={{
-                position: 'absolute',
-                left: `calc(${node.x}% + ${(px + dragDx).toFixed(1)}px)`,
-                top: `calc(${node.y}% + ${(py + dragDy).toFixed(1)}px)`,
-                transform: `translate(-50%, -50%) scale(${activeScale})`,
-                opacity: depthOpacity,
-                filter: depthBlur > 0.1 ? `blur(${depthBlur.toFixed(1)}px)` : 'none',
-                zIndex: isDraggingThis ? 60 : isHovered ? 30 : Math.round(20 - node.depth * 10),
-                cursor: isDraggingThis ? 'grabbing' : 'pointer',
-                touchAction: 'none',
-                userSelect: 'none',
-                transition: isDraggingThis
-                  ? 'transform 0.2s ease, opacity 0.2s ease'
-                  : 'transform 0.55s cubic-bezier(0.3,1,0.4,1), opacity 0.5s ease, filter 0.5s ease',
-                animation: isDraggingThis ? 'none' : undefined,
-                animationDelay: `${(idx * 0.55) % 2.8}s`,
-                animationDuration: `${7.2 + (idx % 4) * 0.7}s`,
-              }}
-              onMouseEnter={() => setHoveredId(session.id)}
-              onMouseLeave={() => setHoveredId((curr) => (curr === session.id ? null : curr))}
-              onPointerDown={(e) => handleClusterPointerDown(e, session)}
-              onPointerMove={(e) => handleClusterPointerMove(e, session)}
-              onPointerUp={(e) => handleClusterPointerUp(e, session)}
-              onPointerCancel={(e) => handleClusterPointerUp(e, session)}
-            >
-              {/* Soft Translucent Orb Cluster Cloud */}
-              <div className="archive-cluster-cloud" style={{ width: '196px', height: '148px' }}>
-                <div className="archive-cluster-lobes" />
+            return (
+              <div
+                key={session.id}
+                className="archive-cluster fade-in-blur"
+                style={{
+                  position: 'absolute',
+                  left: `${(node.x + px + dragDx).toFixed(1)}px`,
+                  top: `${(node.y + py + dragDy).toFixed(1)}px`,
+                  transform: `translate(-50%, -50%) scale(${activeScale})`,
+                  opacity: depthOpacity,
+                  filter: depthBlur > 0.1 ? `blur(${depthBlur.toFixed(1)}px)` : 'none',
+                  zIndex: isDraggingThis ? 60 : isHovered ? 42 : Math.round(20 - node.depth * 10),
+                  cursor: isDraggingThis ? 'grabbing' : 'pointer',
+                  touchAction: 'none',
+                  userSelect: 'none',
+                  transition: isDraggingThis
+                    ? 'transform 0.2s ease, opacity 0.2s ease'
+                    : 'transform 0.52s cubic-bezier(0.22,1,0.36,1), opacity 0.45s ease, filter 0.45s ease',
+                  animation: isDraggingThis ? 'none' : undefined,
+                  animationDelay: `${(idx * 0.55) % 2.8}s`,
+                  animationDuration: `${7.2 + (idx % 4) * 0.7}s`,
+                }}
+                onMouseEnter={() => setHoveredId(session.id)}
+                onMouseLeave={() => setHoveredId((curr) => (curr === session.id ? null : curr))}
+                onPointerDown={(e) => handleClusterPointerDown(e, session)}
+                onPointerMove={(e) => handleClusterPointerMove(e, session)}
+                onPointerUp={(e) => handleClusterPointerUp(e, session)}
+                onPointerCancel={(e) => handleClusterPointerUp(e, session)}
+              >
+                {/* Soft Translucent Orb Cluster Cloud (inner shards gently unfold on hover!) */}
+                <div className="archive-cluster-cloud" style={{ width: '196px', height: '148px' }}>
+                  <div
+                    className="archive-cluster-lobes"
+                    style={{
+                      opacity: isHovered ? 1 : 0.75,
+                      transform: isHovered ? 'scale(1.12)' : 'scale(1)',
+                      transition: 'transform 0.55s cubic-bezier(0.22,1,0.36,1), opacity 0.45s ease',
+                    }}
+                  />
 
-                {isHovered &&
-                  !isDraggingThis &&
-                  sampleFrags.map((frag, fi) => (
-                    <span
-                      key={fi}
-                      className="orb-cue-fragment"
-                      style={{
-                        left: fi === 0 ? '2%' : fi === 1 ? '72%' : '18%',
-                        top: fi === 0 ? '12%' : fi === 1 ? '16%' : '84%',
-                        fontSize: '12px',
-                        opacity: 0.92,
-                        animationDelay: `${fi * 0.8}s`,
-                      }}
-                    >
-                      {frag}
-                    </span>
-                  ))}
+                  {isHovered &&
+                    !isDraggingThis &&
+                    sampleFrags.map((frag, fi) => (
+                      <span
+                        key={fi}
+                        className="orb-cue-fragment"
+                        style={{
+                          left: fi === 0 ? '-6%' : fi === 1 ? '76%' : '14%',
+                          top: fi === 0 ? '4%' : fi === 1 ? '10%' : '90%',
+                          fontSize: '12px',
+                          opacity: 0.94,
+                          animationDelay: `${fi * 0.6}s`,
+                        }}
+                      >
+                        {frag}
+                      </span>
+                    ))}
 
-                {goodOrbs.slice(0, 3).map((orb, oi) => {
-                  const p =
-                    oi === 0
-                      ? { x: 50, y: 42, w: 124, h: 72 }
-                      : oi === 1
-                        ? { x: 28, y: 66, w: 86, h: 52 }
-                        : { x: 74, y: 60, w: 78, h: 48 };
-                  return (
+                  {goodOrbs.slice(0, 3).map((orb, oi) => {
+                    const rest =
+                      oi === 0
+                        ? { x: 50, y: 44, w: 118, h: 68 }
+                        : oi === 1
+                          ? { x: 30, y: 64, w: 82, h: 48 }
+                          : { x: 72, y: 58, w: 74, h: 46 };
+                    const unfolded =
+                      oi === 0
+                        ? { x: 50, y: 34, w: 128, h: 74 }
+                        : oi === 1
+                          ? { x: 16, y: 70, w: 90, h: 54 }
+                          : { x: 86, y: 62, w: 82, h: 50 };
+                    const p = isHovered && !isDraggingThis ? unfolded : rest;
+                    return (
+                      <div
+                        key={orb.id}
+                        className="memory-trace valence-good"
+                        style={{
+                          left: `${p.x}%`,
+                          top: `${p.y}%`,
+                          width: `${p.w}px`,
+                          height: `${p.h}px`,
+                          animation: 'none',
+                          transition:
+                            'left 0.55s cubic-bezier(0.22,1,0.36,1), top 0.55s cubic-bezier(0.22,1,0.36,1), width 0.55s ease, height 0.55s ease',
+                        }}
+                      >
+                        <div className="trace-shutter-field">
+                          <div className="trace-plane-primary" />
+                          <div className="trace-plane-secondary" style={{ opacity: 0.72 }} />
+                          <div className="trace-plane-core" style={{ opacity: isHovered ? 0.92 : 0.76 }} />
+                        </div>
+                        {orb.photo?.dataUrl && (
+                          <div
+                            className="trace-photo-smear"
+                            style={{
+                              backgroundImage: `url(${orb.photo.dataUrl})`,
+                              opacity: isHovered ? 0.88 : 0.72,
+                            }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {goodOrbs.length === 0 && (
                     <div
-                      key={orb.id}
-                      className="memory-trace valence-good"
+                      className="memory-trace empty-seed"
                       style={{
-                        left: `${p.x}%`,
-                        top: `${p.y}%`,
-                        width: `${p.w}px`,
-                        height: `${p.h}px`,
+                        left: '50%',
+                        top: '48%',
+                        width: '108px',
+                        height: '76px',
                         animation: 'none',
                       }}
                     >
                       <div className="trace-shutter-field">
                         <div className="trace-plane-primary" />
-                        <div className="trace-plane-secondary" style={{ opacity: 0.72 }} />
-                        <div className="trace-plane-core" style={{ opacity: 0.8 }} />
+                        <div className="trace-plane-core" style={{ opacity: 0.45 }} />
                       </div>
-                      {orb.photo?.dataUrl && (
-                        <div
-                          className="trace-photo-smear"
-                          style={{
-                            backgroundImage: `url(${orb.photo.dataUrl})`,
-                            opacity: 0.76,
-                          }}
-                        />
-                      )}
                     </div>
-                  );
-                })}
+                  )}
 
-                {goodOrbs.length === 0 && (
+                  {painOrbs.slice(0, 2).map((orb, pi) => {
+                    const released = session.painDisposition === 'released';
+                    const painX = isHovered && !isDraggingThis ? 78 - pi * 34 : 72 - pi * 24;
+                    const painY = isHovered && !isDraggingThis ? 84 : 76;
+                    return (
+                      <div
+                        key={orb.id}
+                        className={`memory-trace valence-pain ${released ? 'after-released' : 'after-sink'}`}
+                        style={{
+                          left: `${painX}%`,
+                          top: `${painY}%`,
+                          width: released ? '28px' : '46px',
+                          height: released ? '12px' : '58px',
+                          animation: 'none',
+                          transition: 'left 0.55s cubic-bezier(0.22,1,0.36,1), top 0.55s cubic-bezier(0.22,1,0.36,1)',
+                        }}
+                      >
+                        <div className="trace-shutter-field">
+                          <div className="trace-plane-primary" />
+                          {!released && <div className="trace-plane-core" style={{ opacity: 0.4 }} />}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Clean Title Only (zero sub-buttons!) */}
+                <div
+                  style={{
+                    textAlign: 'center',
+                    marginTop: '6px',
+                    maxWidth: isHovered ? '280px' : '210px',
+                    opacity: titleVisible ? 1 : 0,
+                    transition: 'opacity 0.3s ease, max-width 0.35s ease',
+                    pointerEvents: 'none',
+                  }}
+                >
                   <div
-                    className="memory-trace empty-seed"
+                    className="serif-italic"
+                    title={session.title}
                     style={{
-                      left: '50%',
-                      top: '48%',
-                      width: '108px',
-                      height: '76px',
-                      animation: 'none',
+                      fontSize: '19px',
+                      color: 'var(--ink)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
                     }}
                   >
-                    <div className="trace-shutter-field">
-                      <div className="trace-plane-primary" />
-                      <div className="trace-plane-core" style={{ opacity: 0.45 }} />
-                    </div>
+                    {session.title}
                   </div>
-                )}
-
-                {painOrbs.slice(0, 2).map((orb, pi) => {
-                  const released = session.painDisposition === 'released';
-                  return (
-                    <div
-                      key={orb.id}
-                      className={`memory-trace valence-pain ${released ? 'after-released' : 'after-sink'}`}
-                      style={{
-                        left: `${72 - pi * 24}%`,
-                        top: '76%',
-                        width: released ? '28px' : '46px',
-                        height: released ? '12px' : '58px',
-                        animation: 'none',
-                      }}
-                    >
-                      <div className="trace-shutter-field">
-                        <div className="trace-plane-primary" />
-                        {!released && <div className="trace-plane-core" style={{ opacity: 0.4 }} />}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Clean Title Only (zero sub-buttons!) */}
-              <div
-                style={{
-                  textAlign: 'center',
-                  marginTop: '4px',
-                  maxWidth: '196px',
-                  opacity: titleVisible ? 1 : 0,
-                  transition: 'opacity 0.3s ease',
-                  pointerEvents: 'none',
-                }}
-              >
-                <div
-                  className="serif-italic"
-                  title={session.title}
-                  style={{
-                    fontSize: '19px',
-                    color: 'var(--ink)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {session.title}
-                </div>
-                <div
-                  style={{
-                    fontSize: '11px',
-                    letterSpacing: '0.16em',
-                    fontVariantNumeric: 'tabular-nums',
-                    color: 'var(--ink-muted)',
-                    marginTop: '3px',
-                  }}
-                >
-                  {session.orbs.length}
+                  <div
+                    style={{
+                      fontSize: '11px',
+                      letterSpacing: '0.16em',
+                      fontVariantNumeric: 'tabular-nums',
+                      color: 'var(--ink-muted)',
+                      marginTop: '3px',
+                    }}
+                  >
+                    {session.orbs.length}
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
 
         {/* Bottom-Center Drag-to-Trash Drop Zone (rises gently when dragging any cluster) */}
         <div
@@ -584,6 +754,7 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
 
       {/* Bottom-right subtle utility controls ("예시 채우기" & "모두 삭제") */}
       <div
+        onPointerDown={(e) => e.stopPropagation()}
         style={{
           position: 'fixed',
           right: '54px',

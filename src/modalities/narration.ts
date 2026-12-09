@@ -20,9 +20,11 @@ class NarrationEngine {
   private activeResolve: (() => void) | null = null;
   private waitTimer: number | null = null;
   private paused = false;
+  private speakSeq = 0;
 
   async speak(text: string, config: ModalityConfig, lang: 'ko' | 'en' = 'ko'): Promise<void> {
     this.stop();
+    const token = ++this.speakSeq;
     const clean = text.replace(/\(.*?\)/g, '').trim();
     if (!clean) return;
 
@@ -35,11 +37,12 @@ class NarrationEngine {
 
     if (provider === 'elevenlabs' || provider === 'openai') {
       try {
-        this.abortController = new AbortController();
+        const ctrl = new AbortController();
+        this.abortController = ctrl;
         const res = await fetch('/api/tts', {
           method: 'POST',
           headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
-          signal: this.abortController.signal,
+          signal: ctrl.signal,
           body: JSON.stringify({
             provider,
             text: clean,
@@ -49,20 +52,23 @@ class NarrationEngine {
             lang,
           }),
         });
+        if (token !== this.speakSeq) return;
         if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
         const blob = await res.blob();
-        await this.playBlob(blob, speechRate, volume);
+        if (token !== this.speakSeq) return;
+        await this.playBlob(blob, speechRate, volume, token);
         return;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
+        if ((err as Error)?.name === 'AbortError' || token !== this.speakSeq) return;
         console.warn(`[Narration] ${provider} failed, falling back to browser TTS:`, err);
       }
     }
 
+    if (token !== this.speakSeq) return;
     await this.speakBrowser(clean, speechRate, volume, lang);
   }
 
-  private async playBlob(blob: Blob, rate: number, volume: number): Promise<void> {
+  private async playBlob(blob: Blob, rate: number, volume: number, token?: number): Promise<void> {
     const safeRate = Math.max(0.7, Math.min(1.25, rate));
     const safeVol = Math.max(0, Math.min(1, volume));
 
@@ -70,14 +76,17 @@ class NarrationEngine {
     // NEVER silently blocks the opening greeting after mic permission / TTS network latency!
     try {
       await soundscapeEngine.init(false);
+      if (token !== undefined && token !== this.speakSeq) return;
       const ctx = soundscapeEngine.getAudioContext();
       if (ctx) {
         if (ctx.state === 'suspended') {
           await ctx.resume().catch(() => {});
         }
+        if (token !== undefined && token !== this.speakSeq) return;
         if (ctx.state === 'running') {
           const arr = await blob.arrayBuffer();
           const audioBuf = await ctx.decodeAudioData(arr.slice(0));
+          if (token !== undefined && token !== this.speakSeq) return;
           return await new Promise<void>((resolve) => {
             const src = ctx.createBufferSource();
             const gain = ctx.createGain();
@@ -269,6 +278,7 @@ class NarrationEngine {
   }
 
   stop() {
+    this.speakSeq++;
     this.paused = false;
     if (this.abortController) {
       this.abortController.abort();

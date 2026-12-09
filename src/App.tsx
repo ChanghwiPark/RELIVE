@@ -255,6 +255,7 @@ const ReliveAppInner: React.FC = () => {
   }, []);
 
   const persistCurrentSession = useCallback(async (updated: MemoryMapSession) => {
+    currentSessionRef.current = updated;
     setCurrentSession(updated);
     await saveSession(updated);
     const all = await listSessions();
@@ -385,6 +386,7 @@ const ReliveAppInner: React.FC = () => {
         locale,
         relationshipLabel: currentSessionRef.current.relationshipLabel,
         orbs: currentSessionRef.current.orbs,
+        history: currentSessionRef.current.messages,
         micStream: stream,
         callbacks: {
           onStatusChange: (st, err) => {
@@ -748,7 +750,10 @@ const ReliveAppInner: React.FC = () => {
 
   // Send user speech/text message
   const handleSendMessage = async (text: string) => {
-    if (!currentSession) return;
+    // Always read latest session from ref so rapid turns, barge-ins, or photo/audio uploads NEVER lose prior context!
+    const baseSession = currentSessionRef.current;
+    if (!baseSession) return;
+    const activeFocusedId = focusedOrbIdRef.current;
 
     // If Option 2 (OpenAI Realtime WebRTC) is connected, send keyboard turns directly over WebRTC DataChannel
     if (config.voicePipeline.mode === 'realtime-webrtc' && realtimeVoiceEngine.getStatus() === 'connected') {
@@ -757,12 +762,13 @@ const ReliveAppInner: React.FC = () => {
         role: 'user',
         text,
         timestamp: Date.now(),
-        orbId: focusedOrbId || undefined,
+        orbId: activeFocusedId || undefined,
       };
       const withUser: MemoryMapSession = {
-        ...currentSession,
-        messages: [...currentSession.messages, userMsg],
+        ...baseSession,
+        messages: [...baseSession.messages, userMsg],
       };
+      currentSessionRef.current = withUser;
       setCurrentSession(withUser);
       if (withUser.relationshipLabel) persistCurrentSession(withUser).catch(() => {});
       realtimeVoiceEngine.sendTextTurn(text);
@@ -772,18 +778,20 @@ const ReliveAppInner: React.FC = () => {
     const turnStartMs = performance.now();
     aiInterruptedRef.current = false;
 
+    const priorMessages = baseSession.messages;
     const userMsg: ChatMessage = {
       id: uid('msg'),
       role: 'user',
       text,
       timestamp: Date.now(),
-      orbId: focusedOrbId || undefined,
+      orbId: activeFocusedId || undefined,
     };
 
     const withUser: MemoryMapSession = {
-      ...currentSession,
-      messages: [...currentSession.messages, userMsg],
+      ...baseSession,
+      messages: [...priorMessages, userMsg],
     };
+    currentSessionRef.current = withUser;
     setCurrentSession(withUser);
     setIsThinking(true);
     setStreamingAiText('');
@@ -819,8 +827,8 @@ const ReliveAppInner: React.FC = () => {
             userText: text,
             relationshipLabel: withUser.relationshipLabel,
             orbs: withUser.orbs,
-            focusedOrbId,
-            history: withUser.messages,
+            focusedOrbId: activeFocusedId,
+            history: priorMessages,
             config,
             locale,
           },
@@ -847,8 +855,8 @@ const ReliveAppInner: React.FC = () => {
           userText: text,
           relationshipLabel: withUser.relationshipLabel,
           orbs: withUser.orbs,
-          focusedOrbId,
-          history: withUser.messages,
+          focusedOrbId: activeFocusedId,
+          history: priorMessages,
           config,
           locale,
         });
@@ -1276,12 +1284,13 @@ const ReliveAppInner: React.FC = () => {
 
   // Upload Photo -> Blur inside orb + multimodal AI empathy & follow-up
   const handleUploadPhoto = async (file: File) => {
-    if (!currentSession) return;
+    const baseSession = currentSessionRef.current;
+    if (!baseSession) return;
     setIsThinking(true);
     try {
       const { dataUrl, mimeType: optimizedMime } = await optimizePhotoForVision(file);
-      let nextOrbs = [...currentSession.orbs];
-      let targetId = focusedOrbId;
+      let nextOrbs = [...baseSession.orbs];
+      let targetId = focusedOrbIdRef.current;
 
       if (!targetId) {
         if (nextOrbs.length > 0) {
@@ -1328,19 +1337,20 @@ const ReliveAppInner: React.FC = () => {
         attachmentName: file.name,
       };
 
-      const tempSession = {
-        ...currentSession,
+      const tempSession: MemoryMapSession = {
+        ...baseSession,
         orbs: nextOrbs,
-        messages: [...currentSession.messages, userAttachMsg],
+        messages: [...baseSession.messages, userAttachMsg],
       };
+      currentSessionRef.current = tempSession;
       setCurrentSession(tempSession);
 
       const analysis = await analyzeUploadedPhoto({
         dataUrl,
         mimeType: optimizedMime,
         focusedOrb: targetOrb,
-        relationshipLabel: currentSession.relationshipLabel,
-        history: currentSession.messages,
+        relationshipLabel: baseSession.relationshipLabel,
+        history: baseSession.messages,
         config,
         locale,
       });
@@ -1381,15 +1391,16 @@ const ReliveAppInner: React.FC = () => {
     }
   };
 
-  // Upload Audio -> Analyze usable segment -> Ask "이 소리 맞아?" & trim
+  // Upload Audio -> Analyze usable segment -> Ask in conversation
   const handleUploadAudio = async (file: File) => {
-    if (!currentSession) return;
+    const baseSession = currentSessionRef.current;
+    if (!baseSession) return;
     setIsThinking(true);
     try {
       const dataUrl = await fileToDataUrl(file);
       const durationSec = await decodeAudioDuration(dataUrl);
-      let nextOrbs = [...currentSession.orbs];
-      let targetId = focusedOrbId;
+      let nextOrbs = [...baseSession.orbs];
+      let targetId = focusedOrbIdRef.current;
 
       if (!targetId) {
         if (nextOrbs.length > 0) {
@@ -1434,7 +1445,7 @@ const ReliveAppInner: React.FC = () => {
         durationSec,
         fileName: file.name,
         focusedOrb: targetOrb,
-        history: currentSession.messages,
+        history: baseSession.messages,
         config,
         locale,
       });
@@ -1477,11 +1488,13 @@ const ReliveAppInner: React.FC = () => {
         orbId: targetId,
       };
 
-      await persistCurrentSession({
-        ...currentSession,
+      const latestBeforeSave = currentSessionRef.current || baseSession;
+      const savedAudioSession: MemoryMapSession = {
+        ...latestBeforeSave,
         orbs: nextOrbs,
-        messages: [...currentSession.messages, userAttachMsg, aiMsg],
-      });
+        messages: [...latestBeforeSave.messages, userAttachMsg, aiMsg],
+      };
+      await persistCurrentSession(savedAudioSession);
 
       const previewLabel = analysis.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip');
       if (shouldAutoPlayClip) {

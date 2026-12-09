@@ -1,4 +1,4 @@
-import type { MemoryOrb } from '../types/memory';
+import type { ChatMessage, MemoryOrb } from '../types/memory';
 import { buildApiHeaders, type ModalityConfig } from './config';
 
 /**
@@ -50,6 +50,7 @@ class RealtimeVoiceEngine {
     locale: 'ko' | 'en';
     relationshipLabel: string;
     orbs: MemoryOrb[];
+    history?: ChatMessage[];
     micStream: MediaStream;
     callbacks: RealtimeCallbacks;
   }): Promise<boolean> {
@@ -71,6 +72,14 @@ class RealtimeVoiceEngine {
             id: o.id,
             title: o.title,
             valence: o.valence,
+            summary: o.summary || '',
+            photoSummary: o.photo?.aiSummary || '',
+            audioSummary: o.audio?.aiSummary || o.audio?.snippetDescription || '',
+            cues: o.cues.map((c) => `${c.category}:${c.label}`),
+          })),
+          history: (params.history || []).slice(-16).map((m) => ({
+            role: m.role,
+            text: m.text,
           })),
         }),
       });
