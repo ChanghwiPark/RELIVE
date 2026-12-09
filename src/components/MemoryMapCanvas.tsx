@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { MemoryOrb, MemoryValence } from '../types/memory';
 import type { ModalityConfig } from '../modalities/config';
@@ -450,6 +450,55 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
                 {isRichlyFilled && (
                   <div className={`trace-complete-hairline ${orb.valence === 'pain' ? 'pain-line' : ''}`} />
                 )}
+                {!isDraggingThis &&
+                  config.visual.abstractGenEnabled &&
+                  !orb.photo &&
+                  (generatingAbstractForId === orb.id || (isSelected && Boolean(orb.abstractImageUrl))) && (
+                    <button
+                      type="button"
+                      disabled={generatingAbstractForId === orb.id}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onGenerateAbstract(orb);
+                      }}
+                      title={
+                        generatingAbstractForId === orb.id
+                          ? t.workspace.generatingAbstract
+                          : '이미지 새로 만들기'
+                      }
+                      aria-label="이미지 새로 만들기"
+                      style={{
+                        position: 'absolute',
+                        top: '8px',
+                        right: '8px',
+                        width: '24px',
+                        height: '24px',
+                        borderRadius: '999px',
+                        border: '1px solid rgba(255, 255, 255, 0.22)',
+                        background: 'rgba(18, 16, 14, 0.56)',
+                        backdropFilter: 'blur(6px)',
+                        color: 'rgba(255, 255, 255, 0.85)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: 0,
+                        cursor: generatingAbstractForId === orb.id ? 'default' : 'pointer',
+                        opacity: generatingAbstractForId === orb.id ? 0.65 : 0.9,
+                        transition: 'opacity 0.2s ease, transform 0.2s ease',
+                        zIndex: 5,
+                      }}
+                    >
+                      <RefreshCw
+                        size={11}
+                        style={
+                          generatingAbstractForId === orb.id
+                            ? { animation: 'spin 1.1s linear infinite' }
+                            : undefined
+                        }
+                      />
+                    </button>
+                  )}
               </div>
 
               <div
@@ -467,30 +516,6 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
                 }}
               >
                 <div className="orb-title">{orb.title}</div>
-
-                {isSelected && !isDraggingThis && config.visual.abstractGenEnabled && !orb.photo && (
-                  <div
-                    className="fade-in-blur"
-                    style={{
-                      marginTop: '10px',
-                      display: 'flex',
-                      justifyContent: 'center',
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      className="glass-pill subtle"
-                      disabled={generatingAbstractForId === orb.id}
-                      onClick={() => onGenerateAbstract(orb)}
-                    >
-                      <Sparkles size={12} />
-                      {generatingAbstractForId === orb.id
-                        ? t.workspace.generatingAbstract
-                        : t.workspace.generateAbstractBtn}
-                    </button>
-                  </div>
-                )}
               </div>
             </React.Fragment>
           );

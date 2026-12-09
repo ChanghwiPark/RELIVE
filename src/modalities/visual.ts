@@ -116,6 +116,7 @@ export async function generateAbstractImageForOrb(
       headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         provider: config.visual.abstractGenProvider,
+        style: config.visual.abstractGenStyle || 'clue-object',
         valence: orb.valence,
         title: orb.title,
         summary: orb.summary,

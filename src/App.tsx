@@ -1617,8 +1617,11 @@ const ReliveAppInner: React.FC = () => {
     }
   };
 
+  const autoGenAttemptedRef = useRef<Set<string>>(new Set());
+
   // Experimental: generate soft-focus scene-trigger image for orb without photo (safe against stale closures)
   const handleGenerateAbstract = async (orb: MemoryOrb) => {
+    autoGenAttemptedRef.current.add(orb.id);
     setGeneratingAbstractForId(orb.id);
     try {
       const dataUrl = await generateAbstractImageForOrb(orb, config);
@@ -1638,6 +1641,19 @@ const ReliveAppInner: React.FC = () => {
       setGeneratingAbstractForId((cur) => (cur === orb.id ? null : cur));
     }
   };
+
+  // Automatically generate trigger images in the background for ANY photo-less orb when experimental toggle is ON
+  useEffect(() => {
+    if (screen !== 'workspace' || !config.visual.abstractGenEnabled || !currentSession) return;
+    if (generatingAbstractForId) return;
+    const nextMissing = currentSession.orbs.find(
+      (o) => !o.photo && !o.abstractImageUrl && !autoGenAttemptedRef.current.has(o.id)
+    );
+    if (nextMissing) {
+      void handleGenerateAbstract(nextMissing);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, config.visual.abstractGenEnabled, currentSession?.id, currentSession?.orbs, generatingAbstractForId]);
 
   // Enter Stage 3 (Eyes-closed reverse journey)
   const handleStartJourney = async (sessionOverride?: MemoryMapSession) => {

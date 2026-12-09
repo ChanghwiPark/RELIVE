@@ -785,6 +785,22 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
           {config.visual.abstractGenEnabled && (
             <>
               <label style={labelRow}>
+                <span>Trigger Image Style (단서 강도 실험)</span>
+                <select
+                  style={selectStyle}
+                  value={config.visual.abstractGenStyle || 'clue-object'}
+                  onChange={(e) =>
+                    update('visual', {
+                      abstractGenStyle: e.target.value as ModalityConfig['visual']['abstractGenStyle'],
+                    })
+                  }
+                >
+                  <option value="clue-object">구체적 사물·공간 단서 (추천 · 빈 벤치/창가 빗방울/잔 등 35mm 필름 스틸)</option>
+                  <option value="impressionistic-scene">인상주의적 흐린 풍경 (슬로우 셔터 잔상)</option>
+                  <option value="abstract-light">순수 추상 빛·안개 (사물 없음)</option>
+                </select>
+              </label>
+              <label style={labelRow}>
                 <span>Trigger Image Generator Provider</span>
                 <select
                   style={selectStyle}
@@ -795,13 +811,13 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
                     })
                   }
                 >
-                  <option value="openai">OpenAI gpt-image-1 / DALL-E 3 (흐릿한 장면 잔상 트리거)</option>
-                  <option value="gemini">Gemini Imagen 3 (흐릿한 장면 잔상 트리거)</option>
+                  <option value="openai">OpenAI gpt-image-2 (권장)</option>
+                  <option value="gemini">Gemini 2.5 Flash Image (할당량 초과 시 OpenAI 자동 폴백)</option>
                   <option value="procedural-canvas">Local Procedural Light Canvas (즉시 생성, API 비용 0)</option>
                 </select>
               </label>
               <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                사진을 올리지 않은 기억이 생성되면, 인물·얼굴·실루엣 없이 대화 속 장소와 분위기만 35mm 슬로우 셔터 잔상 이미지로 백그라운드 자동 생성합니다.
+                사진을 올리지 않은 기억이 생성되면, 인물·얼굴·실루엣 없이 대화 속 장소와 구체적 단서를 선택한 스타일로 백그라운드 자동 생성합니다. (3D 기억 카드를 선택해 다시 생성할 수도 있습니다.)
               </p>
             </>
           )}

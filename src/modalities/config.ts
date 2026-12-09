@@ -69,9 +69,10 @@ export interface ModalityConfig {
     sceneGradientIntensity: number;
     /** 'auto' or force a specific scene palette in Modality Lab for A/B preview */
     sceneGradientPreview: 'auto' | 'default' | 'sunset' | 'rain' | 'rain-warm' | 'ocean' | 'spring' | 'summer' | 'autumn' | 'winter' | 'night';
-    /** Experimental: generate abstract light/color wash for memories without photos (OFF by default) */
+    /** Experimental: generate trigger image for memories without photos (OFF by default) */
     abstractGenEnabled: boolean;
     abstractGenProvider: AbstractGenProvider;
+    abstractGenStyle: 'clue-object' | 'impressionistic-scene' | 'abstract-light';
   };
   haptic: {
     mode: HapticMode;
@@ -142,6 +143,7 @@ export const DEFAULT_MODALITY_CONFIG: ModalityConfig = {
     sceneGradientPreview: 'auto',
     abstractGenEnabled: false,
     abstractGenProvider: 'openai',
+    abstractGenStyle: 'clue-object',
   },
   haptic: {
     mode: 'subbass',

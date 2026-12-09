@@ -1802,7 +1802,14 @@ app.post('/api/sfx', async (req, res) => {
 app.post('/api/image/abstract', async (req, res) => {
   try {
     const keys = getKeys(req);
-    const { provider = 'openai', valence = 'good', title = '', summary = '', cuesText = '' } = req.body || {};
+    const {
+      provider = 'openai',
+      style = 'clue-object',
+      valence = 'good',
+      title = '',
+      summary = '',
+      cuesText = '',
+    } = req.body || {};
 
     const sceneContext = [title, summary, cuesText].filter(Boolean).join(' — ');
     const moodTone =
@@ -1810,80 +1817,102 @@ app.post('/api/image/abstract', async (req, res) => {
         ? 'cool muted twilight slate-blue and misty desaturated tones, low contrast, quiet emotional distance, melancholic stillness'
         : 'warm golden amber sunlight, soft buttercream and nostalgic 35mm Kodak Portra film glow, tender warmth';
 
-    const triggerPrompt = `Impressionistic, dreamy, heavily out-of-focus 35mm slow-shutter film photograph serving as a gentle sensory memory trigger of this empty place/moment: "${sceneContext}".
-Visual aesthetic: ${moodTone}. Subtle horizontal slow-shutter motion blur, very shallow depth of field, atmospheric haze, soft light leaks, fine organic film grain, like a half-remembered quiet still frame from Eternal Sunshine of the Spotless Mind.
-STRICT SAFETY RULES (NEVER VIOLATE): COMPLETELY EMPTY OF HUMANS. ZERO people, ZERO faces, ZERO hands, ZERO figures, ZERO silhouettes, ZERO text, ZERO letters, ZERO sharp crisp details—only evocative blurred environmental textures, light, weather, and quiet objects/scenery.`;
+    const safetyRules =
+      'STRICT SAFETY RULES (NEVER VIOLATE): COMPLETELY EMPTY OF HUMANS. ZERO people, ZERO faces, ZERO hands, ZERO figures, ZERO silhouettes, ZERO text, ZERO letters, ZERO signage.';
 
-    if (provider === 'openai' && keys.openai) {
-      // Try fast gpt-image-1 first; gracefully fall back to dall-e-3 if org doesn't have gpt-image-1 enabled
-      let b64 = null;
-      const r1 = await fetch('https://api.openai.com/v1/images/generations', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${keys.openai}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-image-1',
-          prompt: triggerPrompt,
-          size: '1024x1024',
-          quality: 'low',
-        }),
-      });
-      if (r1.ok) {
-        const d1 = await r1.json();
-        b64 = d1?.data?.[0]?.b64_json || null;
-      }
-      if (!b64) {
-        const r2 = await fetch('https://api.openai.com/v1/images/generations', {
+    let triggerPrompt = '';
+    if (style === 'abstract-light') {
+      triggerPrompt = `Purely abstract dreamy out-of-focus atmospheric light wash on 35mm film grain. Mood: ${moodTone}. Inspired faintly by: "${sceneContext}". ${safetyRules} Only soft out-of-focus color fields, light leaks, and gentle haze—no recognizable objects.`;
+    } else if (style === 'impressionistic-scene') {
+      triggerPrompt = `Impressionistic, dreamy, soft-focus 35mm slow-shutter film photograph serving as a gentle sensory memory trigger of this empty place/moment: "${sceneContext}". Visual aesthetic: ${moodTone}. Subtle horizontal slow-shutter motion blur, very shallow depth of field, atmospheric haze, soft light leaks, fine organic film grain, like a half-remembered quiet still frame from Eternal Sunshine of the Spotless Mind. ${safetyRules}`;
+    } else {
+      // 'clue-object' (default experimental mode): recognizable poetic environmental/object clues on 35mm film
+      triggerPrompt = `Poetic, intimate 35mm analog film photograph (Kodak Portra 400, gentle shallow depth of field, subtle natural film grain) depicting the quiet empty place and tangible sensory clues from this memory: "${sceneContext}".
+Focus on concrete, immediately recognizable everyday environmental details and objects mentioned in the scene (for example: raindrops glistening on a cafe window beside two warm ceramic cups, an empty wooden riverside bench at dusk, sunlight falling across a wooden floor, gentle ocean waves on a quiet shore, streetlamp glow on wet pavement)—composed cleanly so it acts as a vivid yet gentle visual memory trigger.
+Lighting & mood: ${moodTone}. Cinematic quiet framing, understated realism, NOT cartoon, NOT CGI, NOT overly blurred fog.
+${safetyRules}`;
+    }
+
+    const callOpenAIImage = async () => {
+      for (const modelId of ['gpt-image-2', 'gpt-image-2.5-flare']) {
+        const r = await fetch('https://api.openai.com/v1/images/generations', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${keys.openai}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            model: 'dall-e-3',
+            model: modelId,
             prompt: triggerPrompt,
             size: '1024x1024',
-            response_format: 'b64_json',
+            quality: 'low',
           }),
         });
-        if (!r2.ok) {
-          const err = await r2.text();
-          throw new Error(`OpenAI Image HTTP ${r2.status}: ${err.slice(0, 200)}`);
+        if (r.ok) {
+          const d = await r.json();
+          const item = d?.data?.[0];
+          if (item?.b64_json) return `data:image/png;base64,${item.b64_json}`;
+          if (item?.url) {
+            const imgRes = await fetch(item.url);
+            if (imgRes.ok) {
+              const buf = Buffer.from(await imgRes.arrayBuffer());
+              return `data:image/png;base64,${buf.toString('base64')}`;
+            }
+          }
+        } else {
+          const errTxt = await r.text().catch(() => '');
+          console.warn(`[/api/image/abstract] OpenAI ${modelId} HTTP ${r.status}: ${errTxt.slice(0, 180)}`);
         }
-        const d2 = await r2.json();
-        b64 = d2?.data?.[0]?.b64_json || null;
       }
-      if (!b64) throw new Error('No image data returned');
-      return res.json({ dataUrl: `data:image/png;base64,${b64}` });
+      return null;
+    };
+
+    const callGeminiImage = async () => {
+      for (const modelId of ['gemini-2.5-flash-image', 'gemini-3.1-flash-image']) {
+        const r = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${encodeURIComponent(
+            keys.gemini
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: triggerPrompt }] }],
+              generationConfig: { responseModalities: ['IMAGE'] },
+            }),
+          }
+        );
+        if (r.ok) {
+          const d = await r.json();
+          const part = d?.candidates?.[0]?.content?.parts?.find((p) => p?.inlineData?.data);
+          if (part?.inlineData?.data) {
+            const mime = part.inlineData.mimeType || 'image/png';
+            return `data:${mime};base64,${part.inlineData.data}`;
+          }
+        } else {
+          const errTxt = await r.text().catch(() => '');
+          console.warn(`[/api/image/abstract] Gemini ${modelId} HTTP ${r.status}: ${errTxt.slice(0, 180)}`);
+        }
+      }
+      return null;
+    };
+
+    if (provider === 'openai' && keys.openai) {
+      const dataUrl = await callOpenAIImage();
+      if (dataUrl) return res.json({ dataUrl });
     }
 
     if (provider === 'gemini' && keys.gemini) {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(
-          keys.gemini
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            instances: [{ prompt: triggerPrompt }],
-            parameters: { sampleCount: 1, aspectRatio: '1:1' },
-          }),
-        }
-      );
-      if (!r.ok) {
-        const err = await r.text();
-        throw new Error(`Gemini Imagen HTTP ${r.status}: ${err.slice(0, 200)}`);
+      const dataUrl = await callGeminiImage();
+      if (dataUrl) return res.json({ dataUrl });
+      // Graceful fallback to OpenAI if Gemini image quota is exhausted
+      if (keys.openai) {
+        const fallbackUrl = await callOpenAIImage();
+        if (fallbackUrl) return res.json({ dataUrl: fallbackUrl });
       }
-      const data = await r.json();
-      const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
-      if (!b64) throw new Error('No Gemini image returned');
-      return res.json({ dataUrl: `data:image/png;base64,${b64}` });
     }
 
-    res.status(503).json({ error: 'Selected image provider key not configured' });
+    res.status(503).json({ error: 'Selected image provider key not configured or failed' });
   } catch (err) {
     console.error('[/api/image/abstract]', err.message);
     res.status(500).json({ error: err.message });
