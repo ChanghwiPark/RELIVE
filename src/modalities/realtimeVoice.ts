@@ -17,6 +17,7 @@ export interface RealtimeCallbacks {
   onStatusChange?: (status: RealtimeStatus, errorMsg?: string) => void;
   onUserSpeechStart?: () => void;
   onUserSpeechStop?: () => void;
+  onUserTranscriptDelta?: (fullTextSoFar: string) => void;
   onUserTranscript?: (text: string) => void;
   onAiSpeakingChange?: (speaking: boolean) => void;
   onAiTranscriptDelta?: (fullTextSoFar: string) => void;
@@ -32,6 +33,7 @@ class RealtimeVoiceEngine {
   private micTrack: MediaStreamTrack | null = null;
   private callbacks: RealtimeCallbacks = {};
   private status: RealtimeStatus = 'disconnected';
+  private userTranscriptBuf = '';
   private aiTranscriptBuf = '';
   private speechStoppedAt: number | null = null;
   private measuredThisTurn = false;
@@ -184,8 +186,11 @@ class RealtimeVoiceEngine {
 
     switch (type) {
       case 'input_audio_buffer.speech_started':
-        // C. Instant Hardware-Grade Interruption (Barge-In)
+        // C. Instant Hardware-Grade Interruption (Barge-In): cut off any in-flight AI audio buffer immediately!
+        this.userTranscriptBuf = '';
         this.aiTranscriptBuf = '';
+        this.sendEvent({ type: 'response.cancel' });
+        this.sendEvent({ type: 'output_audio_buffer.clear' });
         this.callbacks.onAiSpeakingChange?.(false);
         this.callbacks.onUserSpeechStart?.();
         break;
@@ -196,8 +201,18 @@ class RealtimeVoiceEngine {
         this.callbacks.onUserSpeechStop?.();
         break;
 
+      case 'conversation.item.input_audio_transcription.delta': {
+        const delta = String(evt.delta || '');
+        if (delta) {
+          this.userTranscriptBuf += delta;
+          this.callbacks.onUserTranscriptDelta?.(this.userTranscriptBuf);
+        }
+        break;
+      }
+
       case 'conversation.item.input_audio_transcription.completed': {
-        const transcript = String(evt.transcript || '').trim();
+        const transcript = String(evt.transcript || this.userTranscriptBuf || '').trim();
+        this.userTranscriptBuf = '';
         if (transcript) {
           this.callbacks.onUserTranscript?.(transcript);
         }

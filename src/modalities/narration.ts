@@ -68,6 +68,37 @@ class NarrationEngine {
     await this.speakBrowser(clean, speechRate, volume, lang);
   }
 
+  private stopCurrentOutputOnly() {
+    if (this.currentBufferSource) {
+      try {
+        this.currentBufferSource.onended = null;
+        this.currentBufferSource.stop();
+        this.currentBufferSource.disconnect();
+      } catch {}
+      this.currentBufferSource = null;
+    }
+    if (this.currentBufferGain) {
+      try {
+        this.currentBufferGain.disconnect();
+      } catch {}
+      this.currentBufferGain = null;
+    }
+    if (this.currentAudio) {
+      this.currentAudio.onended = null;
+      this.currentAudio.onerror = null;
+      this.currentAudio.pause();
+      this.currentAudio.src = '';
+      this.currentAudio = null;
+    }
+    if (this.currentUrl) {
+      URL.revokeObjectURL(this.currentUrl);
+      this.currentUrl = null;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
   private async playBlob(blob: Blob, rate: number, volume: number, token?: number): Promise<void> {
     const safeRate = Math.max(0.7, Math.min(1.25, rate));
     const safeVol = Math.max(0, Math.min(1, volume));
@@ -87,6 +118,8 @@ class NarrationEngine {
           const arr = await blob.arrayBuffer();
           const audioBuf = await ctx.decodeAudioData(arr.slice(0));
           if (token !== undefined && token !== this.speakSeq) return;
+          // Exclusive single-voice lock: guarantee NO previous narration audio node is still playing!
+          this.stopCurrentOutputOnly();
           return await new Promise<void>((resolve) => {
             const src = ctx.createBufferSource();
             const gain = ctx.createGain();
@@ -134,6 +167,8 @@ class NarrationEngine {
     }
 
     // Fallback: standard HTMLAudioElement
+    if (token !== undefined && token !== this.speakSeq) return;
+    this.stopCurrentOutputOnly();
     return new Promise((resolve) => {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
@@ -338,6 +373,7 @@ class NarrationEngine {
     cancel: () => void;
   } {
     this.stop();
+    const sessionToken = ++this.speakSeq;
     const { provider, speechRate, volume, elevenLabsModel, elevenLabsVoiceId, openaiVoice } = config.narration;
 
     type QueueItem = {
@@ -387,10 +423,10 @@ class NarrationEngine {
     };
 
     const pump = async () => {
-      if (pumping || cancelled) return;
+      if (pumping || cancelled || sessionToken !== this.speakSeq) return;
       pumping = true;
       try {
-        while (!cancelled && queue.length > 0) {
+        while (!cancelled && sessionToken === this.speakSeq && queue.length > 0) {
           const item = queue.shift()!;
           if (provider === 'silent') {
             if (!firedFirst) {
@@ -402,7 +438,7 @@ class NarrationEngine {
           }
 
           const blob = await item.blobPromise;
-          if (cancelled) break;
+          if (cancelled || sessionToken !== this.speakSeq) break;
 
           if (!firedFirst) {
             firedFirst = true;
@@ -410,7 +446,7 @@ class NarrationEngine {
           }
 
           if (blob) {
-            await this.playBlob(blob, speechRate, volume);
+            await this.playBlob(blob, speechRate, volume, sessionToken);
           } else {
             await this.speakBrowser(item.text, speechRate, volume, lang);
           }
@@ -423,7 +459,7 @@ class NarrationEngine {
 
     return {
       enqueue: (sentence: string) => {
-        if (cancelled) return;
+        if (cancelled || sessionToken !== this.speakSeq) return;
         const clean = sentence.replace(/\(.*?\)/g, '').trim();
         if (!clean) return;
         // Start fetching TTS immediately in parallel!

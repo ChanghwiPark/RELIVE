@@ -981,9 +981,9 @@ app.post('/api/realtime/session', async (req, res) => {
               },
               turn_detection: {
                 type: 'server_vad',
-                threshold: 0.56,
-                prefix_padding_ms: 280,
-                silence_duration_ms: 620,
+                threshold: 0.46,
+                prefix_padding_ms: 240,
+                silence_duration_ms: 600,
                 create_response: true,
                 interrupt_response: true,
               },
@@ -1446,11 +1446,11 @@ app.post('/api/translate-line', async (req, res) => {
   }
 });
 
-/* ---------------- STT Transcription (OpenAI Whisper fallback for Chrome/Dia/Arc) ---------------- */
+/* ---------------- STT Transcription (OpenAI Whisper + Fast Live Preview for Chrome/Dia/Arc) ---------------- */
 app.post('/api/stt', async (req, res) => {
   try {
     const keys = getKeys(req);
-    const { dataUrl, mimeType = 'audio/webm', lang = 'ko' } = req.body || {};
+    const { dataUrl, mimeType = 'audio/webm', lang = 'ko', preview = false } = req.body || {};
     if (!keys.openai) return res.status(503).json({ error: 'OpenAI API key not configured for STT' });
     if (!dataUrl) return res.status(400).json({ error: 'Missing audio dataUrl' });
 
@@ -1465,6 +1465,37 @@ app.post('/api/stt', async (req, res) => {
           : mimeType.includes('ogg')
             ? 'ogg'
             : 'webm';
+
+    const hallucinationRe =
+      /(시청해\s*주셔서|영상은\s*여기까지|다음\s*영상|구독과\s*좋아요|구독|좋아요|알림\s*설정|MBC\s*뉴스|KBS\s*뉴스|SBS\s*뉴스|YTN|자막\s*제공|자막\s*제작|이덕영|김수근|thank you for watching|thanks for watching|please subscribe|subtitles by)/i;
+
+    // Fast live-caption preview path: gpt-4o-mini-transcribe responds ~2-3x faster and handles partial Korean syllables cleanly!
+    if (preview) {
+      const pForm = new FormData();
+      pForm.append('file', new Blob([buf], { type: mimeType }), `preview.${ext}`);
+      pForm.append('model', 'gpt-4o-mini-transcribe');
+      pForm.append('language', lang === 'en' ? 'en' : 'ko');
+      pForm.append('response_format', 'json');
+
+      const pr = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${keys.openai}` },
+        body: pForm,
+      });
+
+      if (pr.ok) {
+        const pd = await pr.json();
+        const cleaned = String(pd?.text || '')
+          .replace(/\[[^\]]*\]|\([^)]*\)|♪+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!cleaned || hallucinationRe.test(cleaned)) {
+          return res.json({ text: '' });
+        }
+        return res.json({ text: cleaned });
+      }
+      // Fall through to whisper-1 if gpt-4o-mini-transcribe is unavailable
+    }
 
     const form = new FormData();
     form.append('file', new Blob([buf], { type: mimeType }), `speech.${ext}`);
@@ -1526,8 +1557,6 @@ app.post('/api/stt', async (req, res) => {
       .trim();
 
     const normalized = cleanedText.replace(/[.!?,~…\s]+/g, ' ').trim();
-    const hallucinationRe =
-      /(시청해\s*주셔서|영상은\s*여기까지|다음\s*영상|구독과\s*좋아요|구독|좋아요|알림\s*설정|MBC\s*뉴스|KBS\s*뉴스|SBS\s*뉴스|YTN|자막\s*제공|자막\s*제작|이덕영|김수근|thank you for watching|thanks for watching|please subscribe|subtitles by)/i;
     const noisyShortArtifactRe = /^(감사합니다|고맙습니다|안녕하세요|수고하셨습니다|죄송합니다|음+|어+|아+|으+|흐+|하+|hmm+|uh+|um+|oh+)$/i;
     const validOneCharKo = /^(응|네|예|어|음|아니)$/i;
 

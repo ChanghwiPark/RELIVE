@@ -78,6 +78,7 @@ class SoundscapeEngine {
 
   private activeChannels = new Map<string, ActiveChannel>();
   private previewChannel: ActiveChannel | null = null;
+  private previewSeq = 0;
   private roomChannel: { stop: () => void; gain: GainNode } | null = null;
   private workspaceBed: { stop: () => void; gain: GainNode; baseGain: number } | null = null;
   private journeyScore: {
@@ -752,7 +753,9 @@ class SoundscapeEngine {
     durationSec = 4.2
   ): Promise<void> {
     this.stopPreview();
+    const token = this.previewSeq;
     await this.init(false);
+    if (token !== this.previewSeq) return;
     const soundKey = cue.soundKey || inferSoundKeyFromText(cue.label) || 'room';
     const spatial: SoundSpatial = cue.spatial || {
       direction: 'around',
@@ -764,6 +767,10 @@ class SoundscapeEngine {
     const ch = await this.startChannel(`preview_${cue.id}`, soundKey, cue.label, spatial, config, {
       fadeInSec: 0.7,
     });
+    if (token !== this.previewSeq) {
+      ch.stop();
+      return;
+    }
     this.previewChannel = ch;
 
     window.setTimeout(() => {
@@ -780,6 +787,7 @@ class SoundscapeEngine {
   }
 
   stopPreview() {
+    this.previewSeq++;
     if (this.previewChannel) {
       const ch = this.previewChannel;
       this.previewChannel = null;

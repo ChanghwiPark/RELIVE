@@ -85,6 +85,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const [transcribing, setTranscribing] = useState(false);
   const [micStatusNote, setMicStatusNote] = useState<string | null>(null);
   const [interimText, setInterimText] = useState('');
+  const [realtimeLiveCaption, setRealtimeLiveCaption] = useState('');
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [inputText, setInputText] = useState('');
@@ -99,6 +100,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const speechTextRef = useRef<string>('');
   const speechFailedRef = useRef<boolean>(false);
   const rollingSttTimerRef = useRef<number | null>(null);
+  const preRollRotateTimerRef = useRef<number | null>(null);
   const rollingSttInFlightRef = useRef<boolean>(false);
   const lastChunkCountRef = useRef<number>(0);
   const vadRafRef = useRef<number>(0);
@@ -226,6 +228,138 @@ useEffect(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locale]);
 
+  // Clear previous user subtitle the instant AI starts responding (unless user is actively barging in)
+  useEffect(() => {
+    if ((isAiSpeaking || Boolean(streamingAiText)) && !(realtimeActive ? realtimeUserTalking : userTalking)) {
+      setInterimText('');
+      setRealtimeLiveCaption('');
+    }
+  }, [isAiSpeaking, streamingAiText, realtimeActive, realtimeUserTalking, userTalking]);
+
+  // Real-time live user captions during Option 2 (Realtime WebRTC): displays words IMMEDIATELY as you speak
+  // instead of waiting for OpenAI's asynchronous post-turn transcription!
+  useEffect(() => {
+    if (!realtimeActive || !liveMode || !realtimeUserTalking) {
+      return;
+    }
+
+    let stopped = false;
+    let speechFailed = false;
+    let webSpeechHasWords = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let rec: any = null;
+    let recorder: MediaRecorder | null = null;
+    let rollTimer: number | null = null;
+    let inFlight = false;
+    const chunks: Blob[] = [];
+    let lastChunkLen = 0;
+
+    setRealtimeLiveCaption('');
+
+    // 1. Instant zero-latency Web Speech interim captions (Chrome/Safari)
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+
+    if (SpeechRec) {
+      try {
+        rec = new SpeechRec();
+        rec.lang = localeRef.current === 'ko' ? 'ko-KR' : 'en-US';
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.onresult = (event: { results: ArrayLike<{ 0: { transcript: string } }> }) => {
+          if (stopped) return;
+          let combined = '';
+          for (let i = 0; i < event.results.length; i++) {
+            combined += event.results[i][0].transcript;
+          }
+          const clean = combined.trim();
+          if (clean) {
+            webSpeechHasWords = true;
+            setRealtimeLiveCaption(clean);
+          }
+        };
+        rec.onerror = () => {
+          speechFailed = true;
+        };
+        rec.start();
+      } catch {
+        speechFailed = true;
+      }
+    } else {
+      speechFailed = true;
+    }
+
+    // 2. Fast 420ms rolling Whisper caption fallback (for Dia/Arc/Brave when Web Speech is unavailable)
+    const stream = soundscapeEngine.getMicStream();
+    if (stream && stream.active) {
+      try {
+        const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/webm')
+            ? 'audio/webm'
+            : '';
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.start(140);
+
+        rollTimer = window.setInterval(async () => {
+          if (stopped || inFlight || (webSpeechHasWords && !speechFailed)) return;
+          if (chunks.length <= lastChunkLen) return;
+          lastChunkLen = chunks.length;
+          const snap = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
+          if (snap.size < 900) return;
+          inFlight = true;
+          try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const r = new FileReader();
+              r.onload = () => resolve(String(r.result || ''));
+              r.onerror = () => reject(r.error);
+              r.readAsDataURL(snap);
+            });
+            if (stopped) return;
+            const res = await fetch('/api/stt', {
+              method: 'POST',
+              headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({
+                dataUrl,
+                mimeType: snap.type || 'audio/webm',
+                lang: localeRef.current,
+                preview: true,
+              }),
+            });
+            if (!res.ok || stopped) return;
+            const data = await res.json();
+            const txt = String(data?.text || '').trim();
+            if (txt && !stopped) {
+              setRealtimeLiveCaption(txt);
+            }
+          } catch {}
+          inFlight = false;
+        }, 320);
+      } catch {}
+    }
+
+    return () => {
+      stopped = true;
+      if (rollTimer) clearInterval(rollTimer);
+      if (rec) {
+        try {
+          rec.onresult = null;
+          rec.stop();
+        } catch {}
+      }
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {}
+      }
+    };
+  }, [realtimeActive, liveMode, realtimeUserTalking]);
+
   // When Option 2 (OpenAI Realtime WebRTC) is active, shut down local MediaRecorder/VAD so WebRTC Server VAD owns the mic
   useEffect(() => {
     if (realtimeActive) {
@@ -259,9 +393,9 @@ useEffect(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveMode, realtimeActive, relationshipSet, isTransitioning, isAiSpeaking, isThinking, transcribing, previewingSoundLabel]);
 
-// Barge-In Monitor (Option 1 & Baseline — paused while ambient sound preview plays so speaker playback never self-cancels!)
+// Barge-In Monitor (Option 1 & Baseline): ALWAYS active whenever AI is speaking so the user can interrupt naturally at any moment!
 useEffect(() => {
-  if (!liveMode || realtimeActive || !isAiSpeaking || isTransitioning || isThinking || Boolean(previewingSoundLabel) || listeningRef.current) return;
+  if (!liveMode || realtimeActive || !isAiSpeaking || isTransitioning || listeningRef.current) return;
 
   let cancelled = false;
   let rafId = 0;
@@ -271,7 +405,10 @@ useEffect(() => {
 
   const setupBargeIn = async () => {
     let stream = soundscapeEngine.getMicStream();
-    if (!stream || !stream.active) {
+    const hasLiveTrack = Boolean(
+      stream && stream.active && stream.getAudioTracks().some((tr) => tr.readyState === 'live' && tr.enabled)
+    );
+    if (!hasLiveTrack) {
       try {
         await soundscapeEngine.init(true);
         stream = soundscapeEngine.getMicStream();
@@ -299,14 +436,17 @@ useEffect(() => {
     const data = new Uint8Array(analyser.fftSize);
     const freqData = new Uint8Array(analyser.frequencyBinCount);
     const binHz = ctx.sampleRate / analyser.fftSize;
-    const voiceMinBin = Math.max(1, Math.floor(260 / binHz));
-    const voiceMaxBin = Math.min(freqData.length - 1, Math.ceil(2800 / binHz));
-    const clickMinBin = Math.min(freqData.length - 1, Math.floor(3600 / binHz));
+    const voiceMinBin = Math.max(1, Math.floor(220 / binHz));
+    const voiceMaxBin = Math.min(freqData.length - 1, Math.ceil(3000 / binHz));
+    const clickMinBin = Math.min(freqData.length - 1, Math.floor(3800 / binHz));
     const clickMaxBin = Math.min(freqData.length - 1, Math.ceil(9500 / binHz));
 
-    const BARGE_IN_RMS = 0.036; // Human voice triggers cleanly; keyboard clicks rejected by spectral ratio
-    const BARGE_IN_HOLD_MS = 140;
+    // Adaptive AEC-aware barge-in: tracks residual speaker echo floor and cuts AI off within ~95ms of real human speech
+    const BASE_BARGE_RMS = 0.017;
+    const BARGE_IN_HOLD_MS = 95;
+    let echoFloorRms = 0.006;
     let sustainedMs = 0;
+    let calibrating = true;
     let lastTick = performance.now();
 
     const poll = () => {
@@ -339,7 +479,15 @@ useEffect(() => {
       for (let i = clickMinBin; i <= clickMaxBin; i++) clickSum += freqData[i];
       const clickAvg = clickSum / Math.max(1, clickMaxBin - clickMinBin + 1);
 
-      const isVoiceLike = rms > BARGE_IN_RMS && voiceAvg > 24 && voiceAvg > clickAvg * 1.35;
+      if (calibrating) {
+        // Measure brief initial echo residual floor during first 150ms of AI voice
+        echoFloorRms = echoFloorRms * 0.8 + Math.min(rms, 0.022) * 0.2;
+        rafId = requestAnimationFrame(poll);
+        return;
+      }
+
+      const adaptiveThreshold = Math.max(BASE_BARGE_RMS, Math.min(0.032, echoFloorRms * 2.15));
+      const isVoiceLike = rms > adaptiveThreshold && voiceAvg > 14 && voiceAvg > clickAvg * 1.18;
 
       if (isVoiceLike) {
         sustainedMs += dt;
@@ -357,19 +505,22 @@ useEffect(() => {
           return;
         }
       } else {
-        sustainedMs = Math.max(0, sustainedMs - dt * 2.4);
+        if (rms < adaptiveThreshold * 1.15) {
+          echoFloorRms = echoFloorRms * 0.96 + Math.min(rms, 0.02) * 0.04;
+        }
+        sustainedMs = Math.max(0, sustainedMs - dt * 2.2);
       }
 
       rafId = requestAnimationFrame(poll);
     };
 
-    // Short 220ms settle after AI starts speaking so initial audio transient passes
+    lastTick = performance.now();
+    rafId = requestAnimationFrame(poll);
+    // 150ms calibration window lets initial speaker onset pass while capturing residual echo floor
     settleTimer = window.setTimeout(() => {
-      if (!cancelled) {
-        lastTick = performance.now();
-        rafId = requestAnimationFrame(poll);
-      }
-    }, 220);
+      calibrating = false;
+      sustainedMs = 0;
+    }, 150);
   };
 
   setupBargeIn();
@@ -384,12 +535,16 @@ useEffect(() => {
     } catch { }
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-}, [liveMode, realtimeActive, isAiSpeaking, isTransitioning, isThinking, previewingSoundLabel]);
+}, [liveMode, realtimeActive, isAiSpeaking, isTransitioning]);
 
 const cancelVad = () => {
   if (rollingSttTimerRef.current) {
     clearInterval(rollingSttTimerRef.current);
     rollingSttTimerRef.current = null;
+  }
+  if (preRollRotateTimerRef.current) {
+    clearInterval(preRollRotateTimerRef.current);
+    preRollRotateTimerRef.current = null;
   }
   rollingSttInFlightRef.current = false;
   if (vadRafRef.current) {
@@ -413,7 +568,7 @@ const dispatchSpokenTurn = async (text: string) => {
 };
 
 const transcribeBlobWithWhisper = async (blob: Blob, isFinalSubmit = true) => {
-  if (blob.size < 1200) return '';
+  if (blob.size < (isFinalSubmit ? 1200 : 900)) return '';
   if (isFinalSubmit) setTranscribing(true);
   try {
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -425,14 +580,20 @@ const transcribeBlobWithWhisper = async (blob: Blob, isFinalSubmit = true) => {
     const res = await fetch('/api/stt', {
       method: 'POST',
       headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ dataUrl, mimeType: blob.type || 'audio/webm', lang: localeRef.current }),
+      body: JSON.stringify({
+        dataUrl,
+        mimeType: blob.type || 'audio/webm',
+        lang: localeRef.current,
+        preview: !isFinalSubmit,
+      }),
     });
     if (!res.ok) throw new Error(`STT HTTP ${res.status}`);
     const data = await res.json();
     const text = (data.text || '').trim();
     if (text) {
       if (isFinalSubmit) {
-        setInterimText('');
+        // Show the recognized user sentence immediately while AI prepares its reply (cleared once AI starts replying!)
+        setInterimText(text);
         await dispatchSpokenTurn(text);
       } else if (listeningRef.current) {
         // Live progressive preview while still speaking!
@@ -483,38 +644,65 @@ const startListening = async (fromBargeIn = false) => {
   listeningRef.current = true;
   setListening(true);
 
-  // 1. Background MediaRecorder for fast rolling Whisper live dictation fallback
+  // 1. Background MediaRecorder with 1.8s silence pre-roll rotation + ultra-fast 340ms live preview!
+  // Rotating the recorder during silence guarantees the blob NEVER accumulates 10+ seconds of silence,
+  // so live captions return from gpt-4o-mini-transcribe in ~300ms while you are still speaking!
   try {
-    mediaChunksRef.current = [];
     const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
       ? 'audio/webm;codecs=opus'
       : MediaRecorder.isTypeSupported('audio/webm')
         ? 'audio/webm'
         : '';
-    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) mediaChunksRef.current.push(ev.data);
-    };
-    recorder.start(200);
-    mediaRecorderRef.current = recorder;
-    lastChunkCountRef.current = 0;
 
-    // Fast 650ms rolling Whisper preview while speaking (real-time dictation even when Web Speech is blocked)
+    const startFreshRecorder = () => {
+      if (!listeningRef.current || !stream || !stream.active) return;
+      const prev = mediaRecorderRef.current;
+      if (prev && prev.state !== 'inactive') {
+        try {
+          prev.ondataavailable = null;
+          prev.stop();
+        } catch {}
+      }
+      mediaChunksRef.current = [];
+      lastChunkCountRef.current = 0;
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0 && mediaRecorderRef.current === rec) {
+          mediaChunksRef.current.push(ev.data);
+        }
+      };
+      rec.start(120);
+      mediaRecorderRef.current = rec;
+    };
+
+    startFreshRecorder();
+
+    // Rotate buffer every 1.8s ONLY while user hasn't started speaking yet (keeps audio tiny & fast!)
+    if (preRollRotateTimerRef.current) clearInterval(preRollRotateTimerRef.current);
+    preRollRotateTimerRef.current = window.setInterval(() => {
+      if (!listeningRef.current) return;
+      if (hasSpokenRef.current || speechActiveMsRef.current > 30 || speechTextRef.current.length > 0) return;
+      startFreshRecorder();
+    }, 1800);
+
+    // Ultra-fast 340ms rolling preview while speaking (uses fast gpt-4o-mini-transcribe preview mode)
     if (rollingSttTimerRef.current) clearInterval(rollingSttTimerRef.current);
     rollingSttTimerRef.current = window.setInterval(async () => {
-      if (!listeningRef.current || !hasSpokenRef.current) return;
+      if (!listeningRef.current) return;
+      if (!hasSpokenRef.current && speechActiveMsRef.current < 80) return;
       if (speechTextRef.current.length > 0 && !speechFailedRef.current) return;
       if (rollingSttInFlightRef.current) return;
       if (mediaChunksRef.current.length <= lastChunkCountRef.current) return;
 
       lastChunkCountRef.current = mediaChunksRef.current.length;
-      const snapshot = new Blob(mediaChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-      if (snapshot.size < 1400) return;
+      const activeRec = mediaRecorderRef.current;
+      const snapshot = new Blob(mediaChunksRef.current, { type: activeRec?.mimeType || 'audio/webm' });
+      if (snapshot.size < 900) return;
 
       rollingSttInFlightRef.current = true;
       await transcribeBlobWithWhisper(snapshot, false);
       rollingSttInFlightRef.current = false;
-    }, 650);
+    }, 340);
   } catch {
     mediaRecorderRef.current = null;
   }
@@ -541,10 +729,10 @@ const startListening = async (fromBargeIn = false) => {
       const clickMinBin = Math.min(freqData.length - 1, Math.floor(3600 / binHz));
       const clickMaxBin = Math.min(freqData.length - 1, Math.ceil(9500 / binHz));
 
-      const BASE_RMS_THRESHOLD = 0.026;
-      const MIN_SPEECH_MS = 240;
+      const BASE_RMS_THRESHOLD = 0.016;
+      const MIN_SPEECH_MS = 140;
       const SILENCE_MS = Math.max(450, config.voicePipeline?.turnSilenceMs || 680);
-      let noiseFloorRms = 0.008;
+      let noiseFloorRms = 0.006;
       lastVadTickRef.current = performance.now();
 
       const pollVad = () => {
@@ -573,13 +761,13 @@ const startListening = async (fromBargeIn = false) => {
         for (let i = clickMinBin; i <= clickMaxBin; i++) clickSum += freqData[i];
         const clickAvg = clickSum / Math.max(1, clickMaxBin - clickMinBin + 1);
 
-        const adaptiveThreshold = Math.max(BASE_RMS_THRESHOLD, noiseFloorRms * 2.35);
+        const adaptiveThreshold = Math.max(BASE_RMS_THRESHOLD, noiseFloorRms * 2.25);
         // Human speech has sustained energy in 260–2800Hz dominating over high-frequency click energy (>3.6kHz)
         const isSpeechFrame =
           !recentKeystroke &&
           rms > adaptiveThreshold &&
-          voiceAvg > 20 &&
-          voiceAvg > clickAvg * 1.3;
+          voiceAvg > 14 &&
+          voiceAvg > clickAvg * 1.25;
 
         const normAmp = isSpeechFrame ? Math.min(1, rms / 0.11) : 0;
         setVoiceAmp((prev) => prev * 0.65 + normAmp * 0.35);
@@ -714,7 +902,7 @@ const stopListening = async (shouldSubmit = true) => {
 
   if (webSpeechText && !speechFailedRef.current) {
     await blobPromise;
-    setInterimText('');
+    setInterimText(webSpeechText);
     await dispatchSpokenTurn(webSpeechText);
     return;
   }
@@ -758,7 +946,12 @@ const handlePreviewToggle = async (
 };
 
 const effectiveUserTalking = realtimeActive ? realtimeUserTalking : userTalking;
-const liveTranscriptDisplay = realtimeActive ? realtimeUserTranscript : interimText;
+const rawLiveTranscript = realtimeActive
+  ? realtimeUserTranscript || realtimeLiveCaption
+  : interimText;
+// Never let a stale user caption pop up AFTER the AI has already begun replying!
+const liveTranscriptDisplay =
+  effectiveUserTalking || (!isAiSpeaking && !streamingAiText) ? rawLiveTranscript : '';
 
 return (
   <>

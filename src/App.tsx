@@ -263,8 +263,10 @@ const ReliveAppInner: React.FC = () => {
   }, []);
 
   const aiInterruptedRef = useRef(false);
+  const speechTurnSeqRef = useRef(0);
   const recordingPreviewStopRef = useRef<(() => void) | null>(null);
   const realtimePreviewTriggeredRef = useRef(false);
+  const realtimeAiActiveRef = useRef(false);
 
   const speakAi = useCallback(
     async (text: string) => {
@@ -335,6 +337,7 @@ const ReliveAppInner: React.FC = () => {
   // Immediately stop AI speech, TTS queue, Realtime WebRTC, & sound preview on barge-in.
   // NOTE: Keep any in-flight SSE metadata stream alive quietly in background so newMemory/cues are NEVER lost!
   const handleInterruptAi = useCallback(() => {
+    speechTurnSeqRef.current++;
     aiInterruptedRef.current = true;
     sentenceSpeakerRef.current?.cancel();
     sentenceSpeakerRef.current = null;
@@ -402,6 +405,7 @@ const ReliveAppInner: React.FC = () => {
           },
           onUserSpeechStart: () => {
             if (cancelled) return;
+            realtimeAiActiveRef.current = false;
             realtimePreviewTriggeredRef.current = false;
             soundscapeEngine.stopPreview();
             setPreviewingSoundLabel(null);
@@ -413,9 +417,16 @@ const ReliveAppInner: React.FC = () => {
             if (cancelled) return;
             setRealtimeUserTalking(false);
           },
+          onUserTranscriptDelta: (partial) => {
+            if (cancelled || realtimeAiActiveRef.current) return;
+            setRealtimeUserTranscript(partial);
+          },
           onUserTranscript: (txt) => {
             if (cancelled || !currentSessionRef.current) return;
-            setRealtimeUserTranscript(txt);
+            // Only display live subtitle if the AI hasn't already begun replying (never flash late over AI's turn!)
+            if (!realtimeAiActiveRef.current) {
+              setRealtimeUserTranscript(txt);
+            }
             const sess = currentSessionRef.current;
             const userMsg: ChatMessage = {
               id: uid('msg'),
@@ -431,11 +442,16 @@ const ReliveAppInner: React.FC = () => {
           },
           onAiSpeakingChange: (speaking) => {
             if (cancelled) return;
+            if (speaking) {
+              realtimeAiActiveRef.current = true;
+              setRealtimeUserTranscript('');
+            }
             setIsAiSpeaking(speaking);
-            if (!speaking) setRealtimeUserTranscript('');
           },
           onAiTranscriptDelta: (partial) => {
             if (cancelled) return;
+            realtimeAiActiveRef.current = true;
+            setRealtimeUserTranscript('');
             setStreamingAiText(partial);
           },
           onAiTranscriptDone: (finalText) => {
@@ -776,7 +792,16 @@ const ReliveAppInner: React.FC = () => {
     }
 
     const turnStartMs = performance.now();
+    // Claim exclusive audio ownership for THIS turn so no previous interrupted turn can ever speak or play sound concurrently!
+    const mySpeechToken = ++speechTurnSeqRef.current;
+    const isTurnAudioDead = () => aiInterruptedRef.current || speechTurnSeqRef.current !== mySpeechToken;
     aiInterruptedRef.current = false;
+    sentenceSpeakerRef.current?.cancel();
+    sentenceSpeakerRef.current = null;
+    narrationEngine.stop();
+    soundscapeEngine.stopPreview();
+    recordingPreviewStopRef.current?.();
+    recordingPreviewStopRef.current = null;
 
     const priorMessages = baseSession.messages;
     const userMsg: ChatMessage = {
@@ -813,6 +838,7 @@ const ReliveAppInner: React.FC = () => {
         streamAbortRef.current = abortCtrl;
 
         activeSpeaker = narrationEngine.createSentenceSpeaker(config, locale, () => {
+          if (isTurnAudioDead()) return;
           if (!firstAudioMeasured) {
             firstAudioMeasured = true;
             setLastTurnLatencyMs(Math.round(performance.now() - turnStartMs));
@@ -835,10 +861,10 @@ const ReliveAppInner: React.FC = () => {
           {
             signal: abortCtrl.signal,
             onDelta: (partial) => {
-              if (!aiInterruptedRef.current) setStreamingAiText(partial);
+              if (!isTurnAudioDead()) setStreamingAiText(partial);
             },
             onSentence: (sentence) => {
-              if (!aiInterruptedRef.current) activeSpeaker?.enqueue(sentence);
+              if (!isTurnAudioDead()) activeSpeaker?.enqueue(sentence);
             },
           }
         );
@@ -1078,16 +1104,19 @@ const ReliveAppInner: React.FC = () => {
         persistCurrentSession(nextSession).catch(() => {});
       }
 
+      // If THIS turn was interrupted OR superseded by a newer user turn while streaming,
+      // we already saved its memory/cues above — now exit silently without touching the new turn's UI or audio!
+      if (isTurnAudioDead()) {
+        activeSpeaker?.cancel();
+        if (sentenceSpeakerRef.current === activeSpeaker) {
+          sentenceSpeakerRef.current = null;
+        }
+        return;
+      }
+
       // LLM response is ready & UI is updated -> clear isThinking BEFORE speaking so barge-in activates immediately!
       setIsThinking(false);
       setStreamingAiText('');
-
-      if (aiInterruptedRef.current) {
-        activeSpeaker?.cancel();
-        sentenceSpeakerRef.current = null;
-        setIsAiSpeaking(false);
-        return;
-      }
 
       // If a sound preview or user-requested recording playback will follow right after TTS,
       // set previewingSoundLabel BEFORE ending TTS so the mic listener never cuts in during the gap!
@@ -1100,9 +1129,9 @@ const ReliveAppInner: React.FC = () => {
         /(녹음|목소리|클립).*(들려|들어볼|들어봐|재생|틀어)|다시\s*들려|잠깐\s*들어|들어\s*볼|play.*recording|hear.*recording/i.test(
           text
         );
-      if (soundPreview && !aiInterruptedRef.current) {
+      if (soundPreview && !isTurnAudioDead()) {
         setPreviewingSoundLabel(soundPreview.label);
-      } else if (wantsRecordingReplay && activeAudioOrb?.audio && !aiInterruptedRef.current) {
+      } else if (wantsRecordingReplay && activeAudioOrb?.audio && !isTurnAudioDead()) {
         setPreviewingSoundLabel(
           activeAudioOrb.audio.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip')
         );
@@ -1113,8 +1142,12 @@ const ReliveAppInner: React.FC = () => {
         try {
           await activeSpeaker.finish();
         } finally {
-          sentenceSpeakerRef.current = null;
-          setIsAiSpeaking(false);
+          if (sentenceSpeakerRef.current === activeSpeaker) {
+            sentenceSpeakerRef.current = null;
+          }
+          if (speechTurnSeqRef.current === mySpeechToken) {
+            setIsAiSpeaking(false);
+          }
         }
       } else {
         // Baseline (or first chapter-reveal turn): measure first-audio latency and speak full reply
@@ -1125,9 +1158,11 @@ const ReliveAppInner: React.FC = () => {
         await speakAi(result.reply);
       }
 
-      // If user interrupted AI mid-sentence, yield the floor immediately (skip sound preview!)
-      if (aiInterruptedRef.current) {
-        setPreviewingSoundLabel(null);
+      // If user interrupted AI mid-sentence or started a new turn, yield immediately (skip sound preview!)
+      if (isTurnAudioDead()) {
+        if (speechTurnSeqRef.current === mySpeechToken) {
+          setPreviewingSoundLabel(null);
+        }
         return;
       }
 
@@ -1150,7 +1185,7 @@ const ReliveAppInner: React.FC = () => {
         return;
       }
 
-      if (soundPreview && !aiInterruptedRef.current) {
+      if (soundPreview && !isTurnAudioDead()) {
         setPreviewingSoundLabel(soundPreview.label);
         try {
           await soundscapeEngine.previewCue(
@@ -1166,13 +1201,15 @@ const ReliveAppInner: React.FC = () => {
             3.8
           );
           const startPreview = Date.now();
-          while (Date.now() - startPreview < 3900 && !aiInterruptedRef.current) {
+          while (Date.now() - startPreview < 3900 && !isTurnAudioDead()) {
             await new Promise((r) => setTimeout(r, 120));
           }
         } finally {
-          setPreviewingSoundLabel(null);
+          if (speechTurnSeqRef.current === mySpeechToken) {
+            setPreviewingSoundLabel(null);
+          }
         }
-      } else if (wantsRecordingReplay && activeAudioOrb?.audio && !aiInterruptedRef.current) {
+      } else if (wantsRecordingReplay && activeAudioOrb?.audio && !isTurnAudioDead()) {
         const recAudio = activeAudioOrb.audio;
         const recLabel = recAudio.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip');
         setPreviewingSoundLabel(recLabel);
@@ -1186,7 +1223,8 @@ const ReliveAppInner: React.FC = () => {
             setCurrentSession(confirmedSession);
             persistCurrentSession(confirmedSession).catch(() => {});
           }
-          recordingPreviewStopRef.current?.();
+          const prevRecStop = recordingPreviewStopRef.current as (() => void) | null;
+          prevRecStop?.();
           const clipLenMs = Math.min(7500, Math.max(2000, (recAudio.trimEndSec - recAudio.trimStartSec) * 1000));
           const stopFn = await soundscapeEngine.playTrimmedRecording(
             recAudio,
@@ -1194,13 +1232,19 @@ const ReliveAppInner: React.FC = () => {
             undefined,
             config.soundscape.spatialEnabled
           );
+          if (isTurnAudioDead()) {
+            stopFn();
+            return;
+          }
           recordingPreviewStopRef.current = stopFn;
           const startPreview = Date.now();
-          while (Date.now() - startPreview < clipLenMs + 250 && !aiInterruptedRef.current) {
+          while (Date.now() - startPreview < clipLenMs + 250 && !isTurnAudioDead()) {
             await new Promise((r) => setTimeout(r, 120));
           }
         } finally {
-          setPreviewingSoundLabel(null);
+          if (speechTurnSeqRef.current === mySpeechToken) {
+            setPreviewingSoundLabel(null);
+          }
         }
       }
     } finally {

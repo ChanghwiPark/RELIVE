@@ -34,34 +34,34 @@ function computeInfiniteSky(count: number): WorldNode[] {
   }
   if (count === 2) {
     return [
-      { x: -150, y: -8, scale: 1.0, depth: 0, showTitleAlways: false },
-      { x: 145, y: 10, scale: 0.98, depth: 0, showTitleAlways: true },
+      { x: -102, y: -6, scale: 1.0, depth: 0, showTitleAlways: false },
+      { x: 102, y: 10, scale: 0.98, depth: 0, showTitleAlways: true },
     ];
   }
   if (count === 3) {
     return [
       { x: 0, y: -14, scale: 0.96, depth: 0, showTitleAlways: false },
-      { x: -235, y: 22, scale: 0.98, depth: 0.05, showTitleAlways: true },
-      { x: 240, y: -18, scale: 0.94, depth: 0.12, showTitleAlways: true },
+      { x: -162, y: 18, scale: 0.98, depth: 0.05, showTitleAlways: true },
+      { x: 168, y: -12, scale: 0.94, depth: 0.12, showTitleAlways: true },
     ];
   }
   if (count === 4) {
     return [
-      { x: 0, y: -10, scale: 0.94, depth: 0, showTitleAlways: false },
-      { x: -255, y: -72, scale: 0.96, depth: 0.04, showTitleAlways: true },
-      { x: 260, y: -32, scale: 0.94, depth: 0.1, showTitleAlways: true },
-      { x: -14, y: 178, scale: 0.94, depth: 0.14, showTitleAlways: true },
+      { x: 38, y: -22, scale: 0.94, depth: 0, showTitleAlways: false },
+      { x: -178, y: -28, scale: 0.96, depth: 0.04, showTitleAlways: true },
+      { x: -46, y: 132, scale: 0.94, depth: 0.1, showTitleAlways: true },
+      { x: 168, y: 74, scale: 0.92, depth: 0.14, showTitleAlways: true },
     ];
   }
 
   const GOLDEN_ANGLE = 2.39996323;
-  const nodes: WorldNode[] = [{ x: 0, y: 0, scale: 0.94, depth: 0, showTitleAlways: false }];
+  const nodes: WorldNode[] = [{ x: 0, y: -10, scale: 0.94, depth: 0, showTitleAlways: false }];
 
   for (let i = 1; i < count; i++) {
     const t = count <= 2 ? 0 : (i - 1) / (count - 2);
     const angle = i * GOLDEN_ANGLE - 0.55;
-    const radius = 185 + Math.sqrt(i) * 165;
-    const x = Math.cos(angle) * radius * 1.12;
+    const radius = 112 + Math.sqrt(i) * 116;
+    const x = Math.cos(angle) * radius * 1.14;
     const y = Math.sin(angle) * radius * 0.84;
     const scale = Math.max(0.78, 0.98 - t * 0.16);
 
@@ -74,11 +74,11 @@ function computeInfiniteSky(count: number): WorldNode[] {
     });
   }
 
-  // Elastic repulsion in world px: close & intimate constellation without muddy overlap
-  const minGapX = 250;
-  const minGapY = 188;
+  // Compact, intimate spacing at 100% — expands cleanly as you zoom in
+  const minGapX = 172;
+  const minGapY = 132;
 
-  for (let iter = 0; iter < 24; iter++) {
+  for (let iter = 0; iter < 20; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const dx = nodes[j].x - nodes[i].x;
@@ -87,14 +87,13 @@ function computeInfiniteSky(count: number): WorldNode[] {
         const ny = dy / minGapY;
         const dist = Math.hypot(nx, ny);
         if (dist < 1) {
-          const push = (1 - dist) * 0.45;
+          const push = (1 - dist) * 0.42;
           const angle = dist > 0.001 ? Math.atan2(ny, nx) : (i + j) * 1.1;
           const px = Math.cos(angle) * push * minGapX;
           const py = Math.sin(angle) * push * minGapY;
           if (i === 0) {
-            // Keep "+" gently anchored near origin
-            nodes[j].x += px * 1.6;
-            nodes[j].y += py * 1.6;
+            nodes[j].x += px * 1.4;
+            nodes[j].y += py * 1.4;
           } else {
             nodes[i].x -= px;
             nodes[i].y -= py;
@@ -109,8 +108,20 @@ function computeInfiniteSky(count: number): WorldNode[] {
   return nodes;
 }
 
-const MIN_ZOOM = 0.36;
-const MAX_ZOOM = 1.65;
+const MIN_ZOOM = 0.45;
+const MAX_ZOOM = 2.8;
+const POSITIONS_STORAGE_KEY = 'relive_archive_positions_v1';
+
+function loadSavedPositions(): Record<string, { x: number; y: number }> {
+  try {
+    const raw = localStorage.getItem(POSITIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
   sessions,
@@ -123,8 +134,11 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
   const { t, locale } = useI18n();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [parallax, setParallax] = useState({ x: 0, y: 0 });
+  const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>(loadSavedPositions);
   const [drag, setDrag] = useState<{
     sessionId: string;
+    origX: number;
+    origY: number;
     startX: number;
     startY: number;
     dx: number;
@@ -156,7 +170,8 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
   const plusNode = allNodes[0] || { x: 0, y: 0, scale: 1, depth: 0, showTitleAlways: false };
   const sessionNodes = allNodes.slice(1);
 
-  // Non-passive wheel listener: Mac trackpad pinch (ctrlKey/metaKey) zooms around cursor; two-finger scroll pans smoothly!
+  // Non-passive wheel listener: wheel scroll & trackpad pinch smoothly zoom around cursor (up to 2.8x);
+  // horizontal swipe or background drag pans cleanly across the canvas!
   useEffect(() => {
     const el = skyRef.current;
     if (!el) return;
@@ -166,24 +181,27 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
       setSmoothCamera(false);
       const cur = cameraRef.current;
 
-      if (e.ctrlKey || e.metaKey) {
-        // Cursor-anchored smooth zoom (Mac trackpad pinch or Cmd/Ctrl + wheel)
-        const rect = el.getBoundingClientRect();
-        const cx = e.clientX - (rect.left + rect.width / 2);
-        const cy = e.clientY - (rect.top + rect.height / 2);
-        const factor = Math.exp(-e.deltaY * 0.0085);
-        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cur.zoom * factor));
-        const ratio = nextZoom / cur.zoom;
-        const nextX = cx - (cx - cur.x) * ratio;
-        const nextY = cy - (cy - cur.y) * ratio;
-        setCamera({ x: nextX, y: nextY, zoom: nextZoom });
-      } else {
-        // Two-finger trackpad pan across the infinite memory sky
+      const isPinch = e.ctrlKey || e.metaKey;
+      const isHorizontalPan = !isPinch && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.25;
+
+      if (isHorizontalPan) {
         setCamera({
           x: cur.x - e.deltaX,
           y: cur.y - e.deltaY,
           zoom: cur.zoom,
         });
+      } else {
+        // Cursor-anchored smooth zoom (both trackpad pinch and regular scroll wheel / two-finger vertical scroll!)
+        const rect = el.getBoundingClientRect();
+        const cx = e.clientX - (rect.left + rect.width / 2);
+        const cy = e.clientY - (rect.top + rect.height / 2);
+        const speed = isPinch ? 0.0095 : 0.0028;
+        const factor = Math.exp(-e.deltaY * speed);
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cur.zoom * factor));
+        const ratio = nextZoom / cur.zoom;
+        const nextX = cx - (cx - cur.x) * ratio;
+        const nextY = cy - (cy - cur.y) * ratio;
+        setCamera({ x: nextX, y: nextY, zoom: nextZoom });
       }
     };
 
@@ -251,11 +269,24 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
     );
   };
 
-  const handleClusterPointerDown = (e: React.PointerEvent, session: MemoryMapSession) => {
+  const saveCustomPositions = (next: Record<string, { x: number; y: number }>) => {
+    setCustomPositions(next);
+    try {
+      localStorage.setItem(POSITIONS_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+  };
+
+  const handleClusterPointerDown = (
+    e: React.PointerEvent,
+    session: MemoryMapSession,
+    origPos: { x: number; y: number }
+  ) => {
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     setDrag({
       sessionId: session.id,
+      origX: origPos.x,
+      origY: origPos.y,
       startX: e.clientX,
       startY: e.clientY,
       dx: 0,
@@ -290,8 +321,21 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
     }
 
     if (currentDrag.overTrash) {
+      const next = { ...customPositions };
+      delete next[session.id];
+      saveCustomPositions(next);
       onDeleteSession(session.id);
+      return;
     }
+
+    // Drop anywhere on the canvas -> persist new freeform world position!
+    const z = cameraRef.current.zoom || 1;
+    const nextX = Math.round((currentDrag.origX + currentDrag.dx / z) * 10) / 10;
+    const nextY = Math.round((currentDrag.origY + currentDrag.dy / z) * 10) / 10;
+    saveCustomPositions({
+      ...customPositions,
+      [session.id]: { x: nextX, y: nextY },
+    });
   };
 
   const isDraggingAny = Boolean(drag?.moved);
@@ -369,31 +413,6 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
             willChange: 'transform',
           }}
         >
-          {/* Whisper-thin constellation filament in world coordinates */}
-          {sessionNodes.length >= 2 && (
-            <svg
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                width: '1px',
-                height: '1px',
-                overflow: 'visible',
-                pointerEvents: 'none',
-                opacity: isDraggingAny ? 0.06 : hasHoveredSession ? 0.05 : 0.18,
-                transition: 'opacity 0.45s ease',
-              }}
-            >
-              <path
-                d={sessionNodes.map((n, i) => `${i === 0 ? 'M' : 'L'} ${n.x} ${n.y}`).join(' ')}
-                fill="none"
-                stroke="rgba(245, 240, 230, 0.24)"
-                strokeWidth="1.2"
-                strokeDasharray="5 10"
-              />
-            </svg>
-          )}
-
           {/* Label-less Floating "+" Orb inside the constellation */}
           {(() => {
             const px = isPanning ? 0 : parallax.x * -14;
@@ -449,11 +468,12 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
             );
           })()}
 
-          {/* Every Saved Memory Cluster: Hover Focus Dimming + Inner Shard Unfold · Click to Enter · Drag to Trash */}
+          {/* Every Saved Memory Cluster: Hover Focus Dimming + Inner Shard Unfold · Click to Enter · Drag to Move or Trash */}
           {sessions.map((session, idx) => {
             const node = sessionNodes[idx];
             if (!node) return null;
 
+            const basePos = customPositions[session.id] || { x: node.x, y: node.y };
             const goodOrbs = session.orbs.filter((o) => o.valence === 'good');
             const painOrbs = session.orbs.filter((o) => o.valence === 'pain');
             const isHovered = hoveredId === session.id && !isPanning;
@@ -505,8 +525,8 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
                 className="archive-cluster fade-in-blur"
                 style={{
                   position: 'absolute',
-                  left: `${(node.x + px + dragDx).toFixed(1)}px`,
-                  top: `${(node.y + py + dragDy).toFixed(1)}px`,
+                  left: `${(basePos.x + px + dragDx).toFixed(1)}px`,
+                  top: `${(basePos.y + py + dragDy).toFixed(1)}px`,
                   transform: `translate(-50%, -50%) scale(${activeScale})`,
                   opacity: depthOpacity,
                   filter: depthBlur > 0.1 ? `blur(${depthBlur.toFixed(1)}px)` : 'none',
@@ -523,7 +543,7 @@ export const ArchiveScreen: React.FC<ArchiveScreenProps> = ({
                 }}
                 onMouseEnter={() => setHoveredId(session.id)}
                 onMouseLeave={() => setHoveredId((curr) => (curr === session.id ? null : curr))}
-                onPointerDown={(e) => handleClusterPointerDown(e, session)}
+                onPointerDown={(e) => handleClusterPointerDown(e, session, basePos)}
                 onPointerMove={(e) => handleClusterPointerMove(e, session)}
                 onPointerUp={(e) => handleClusterPointerUp(e, session)}
                 onPointerCancel={(e) => handleClusterPointerUp(e, session)}
