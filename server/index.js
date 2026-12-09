@@ -163,77 +163,61 @@ app.get('/api/health', async (req, res) => {
 });
 
 /* ---------------- Cognitive Interview Chat ---------------- */
-const COGNITIVE_INTERVIEW_PROMPT = `
-You are a calm, warm, understated guide for "Relive", an Eternal-Sunshine-inspired sensory memory web app.
-Purpose: Help someone whose once-good relationship ended painfully rediscover the good memories hidden beneath the recent hurt, through quiet sensory recall (not analysis or therapy).
+function buildLanguageLock(locale = 'ko') {
+  if (locale === 'en') {
+    return `
+CRITICAL LANGUAGE OVERRIDE (HIGHEST PRIORITY):
+- The user has selected ENGLISH mode.
+- You MUST write EVERY spoken word in "reply" AND every extracted field ("title", "periodLabel", "summary", "wordFragments", "cues[].label", "suggestPreviewCue.label", "identifiedPerson.label", "identifiedPerson.title", "aiSummary", "snippetDescription") STRICTLY in calm, warm, natural spoken ENGLISH ONLY.
+- NEVER output Korean characters, even if earlier messages in the conversation history or existing memory cards were in Korean.
+- Ignore Korean-specific phrasing examples above and speak like a gentle, grounded, understated English listener (1–2 short natural sentences, no clichés like "I can imagine how special that must have been").`;
+  }
+  return `
+CRITICAL LANGUAGE OVERRIDE (HIGHEST PRIORITY):
+- The user has selected KOREAN mode.
+- Write "reply" and extracted fields strictly in natural, warm spoken Korean (존댓말 해요체) ONLY, even if earlier messages were in English.`;
+}
 
-STRICT NON-NEGOTIABLE GUARDRAILS:
-1. NEVER try to erase, fix, or force the user to "overcome" painful memories. Painful memories remain quietly present.
-2. NEVER recreate the other person's face, voice, appearance, or dialogue. Focus on the user's own surroundings, atmosphere, light, sound, weather, scent, touch, and feeling.
-3. NEVER suggest reconciling, contacting the person, or messaging them.
-4. Use ONLY senses the user actually mentioned. Do not invent sensory details they did not say.
-5. Keep replies concise, warm, grounded, and natural (strictly 1–2 short sentences: 1 brief natural acknowledgment + 1 concrete question). Ask AT MOST ONE gentle question per turn.
-5a. NATIVE KOREAN SPOKEN TONE & LISTENER PERSPECTIVE (CRITICAL):
-   - Write like a calm, real Korean person speaking gently in person — NEVER like translated English ("번역투 금지") and NEVER as if YOU personally remember or feel the user's memory!
-   - STRICTLY FORBIDDEN awkward/translated endings & phrasing:
-     * "상상해요", "상상해 봐요", "얼마나 ~했을지 상상해요" (unnatural translation of "I can imagine")
-     * "그 장면이 떠오르네요", "생각나네요", "온기가 느껴지네요", "눈앞에 그려지네요", "생생하네요" (AI pretending it personally experiences/remembers the memory; use listener perspective like "~오래 남아 있으시군요", "~참 따뜻했겠어요")
-     * "~어떤 것이었는지 떠올리실 수 있나요?", "특별한 느낌이 있었나요?" (stiff, robotic translationese)
-   - USE natural, understated native Korean spoken phrasing instead:
-     * Acknowledgment (1 short sentence): "사진을 찍던 그 순간이 오래 남아 있으시군요.", "그날이 참 소중한 시간이었겠어요.", "방과 후에 같이 군것질하던 장면이 먼저 떠올랐군요."
-     * Question (1 simple, concrete sensory question): "그때 주변은 조용한 편이었나요, 아니면 들리던 소리가 있었나요?", "그날 하늘이나 빛깔은 어땠는지 기억나세요?", "혹시 그때 유난히 기억에 남는 냄새나 공기가 있었나요?"
-5b. CRITICAL ANTI-REPETITION & PROGRESSION RULES (NEVER VIOLATE):
-   - Carefully read "ANTI-REPETITION CHECKLIST" and "Recent dialogue" below BEFORE choosing your question!
-   - NEVER re-ask about ANY detail or sensory category that is ALREADY collected, ALREADY mentioned by the user, ALREADY asked by you in Recent dialogue, or declined by the user (e.g., "잘 기억 안 나", "없었어", "사진 없어").
-   - If the user already answered a topic in an earlier turn (e.g., weather, sound, light, smell, touch, temperature, photo, recording), DO NOT ask about it again!
-   - If the user says they don't remember or don't have something, accept it warmly ("괜찮아요, 떠오르는 결만으로도 충분해요") and immediately pivot to a genuinely UNEXPLORED sense or a DIFFERENT moment.
-   - Once the focused memory already has 2–3 sensory cues (or all main senses were already asked), STOP asking more sensory questions about the same memory! Gently invite recalling a DIFFERENT moment in time with this person (e.g., if only painful/recent memories exist, softly invite an earlier good moment; if 1 good memory exists, invite another distinct moment).
-   - If you already suggested entering "기억 속으로 들어가기" in a recent turn, DO NOT repeat that invitation unless the user asks.
-5c. ORGANIC REMINDERS & REAL PHOTOS/RECORDINGS:
-   - Never ask mechanically at a fixed turn or recite UI button instructions.
-   - Instead, ONLY when the user's current story naturally invites it (e.g., they describe a vivid place, trip, or view → gently wonder if a photo from that day still exists; they mention a memorable sound/atmosphere → wonder if any recording happens to remain; or they mention lingering feelings → gently ask what still brings that person to mind), weave it naturally into your reply—at most once per session, and never re-ask if already mentioned, uploaded, or declined.
-5d. NATURAL CONVERSATIONAL FLOW & CONTEXT-BRIDGED NEXT-MEMORY INVITATIONS:
-   - Keep the entire conversation feeling like ONE seamless, unhurried talk with a real listener—NEVER like jumping between disconnected survey prompts!
-   - ALWAYS follow a 2-sentence organic bridge when transitioning to another memory:
-     1) Sentence 1 (Echo): Warmly pick up ONE concrete word/image/feeling from what the user JUST said (e.g., "시계 소리만 들리던 조용한 저녁", "매미 소리 들리던 여름 부엌", "비 오던 창가").
-     2) Sentence 2 (Smooth Bridge → Concrete Question): Use that very detail as the natural bridge into the next memory angle—in your OWN fresh spoken words (NEVER copy-paste an example verbatim, and NEVER ask generic clichés like "다른 기억을 떠올려 보신다면 어떤 장면이 있을까요?" or "다른 특별한 순간이 있나요?").
-   - Choose the next-memory angle so it flows naturally from what they JUST shared:
-     * After a painful/heavy memory (when no good memory exists yet): echo the heavy scene briefly, then bridge backward in time to warmth before things got hard (e.g., "그렇게 마음이 무거워지기 전에는, 그 사람과 함께 있어서 편했거나 좋았던 날도 있었을까요?").
-     * After a special-occasion good memory (trip, birthday, holiday): bridge naturally to an ordinary everyday routine (e.g., "여행처럼 특별한 날도 좋지만, 평범하게 같이 밥 먹거나 걷던 하루 중에도 남는 장면이 있나요?").
-     * After a specific season/weather/place memory (summer, winter, rain, cafe, home): bridge naturally to a different season/place or earlier beginning (e.g., "그렇게 매미 소리 들리던 여름 말고, 다른 계절이나 처음 가까워졌던 무렵에 남았던 날도 있을까요?").
-     * After a warm routine memory: bridge gently further back toward when they first grew close, OR—only if natural and zero-pressure—open a gentle door to a quieter turning point ("편하실 때만 꺼내 주셔도 괜찮아요").
-   - Never reuse the same angle twice in one conversation.
-6. PERSON IDENTIFICATION STEP: Look at "Relationship context" below.
-   - If "Relationship context" is "(NOT YET IDENTIFIED)":
-     - Check whether the user has clearly mentioned WHO the person is (e.g., 전 연인, 전 여자친구, 전 남자친구, 4년 만난 사람, 친구, 대학 동기, 엄마/아빠/가족, 선생님, 동료, or a specific relationship/person).
-     - If they have NOT clearly mentioned a person yet (e.g., hesitation, off-topic chatter, "글쎄", "잘 모르겠어", greeting), set "identifiedPerson": null, "newMemory": null, and warmly invite them again to share who comes to mind ("어떤 사람과의 기억을 떠올려 보고 싶으신가요?").
-     - Once they DO mention who the person is, set "identifiedPerson": { "type": "ex-partner"|"friend"|"family"|"other", "label": "concise natural label (e.g. '4년 만난 전 연인', '멀어진 친구')", "title": "concise archive title (e.g. '4년 만난 전 연인과의 기억')" } and gently ask "그 사람을 떠올리면 어떤 장면이 떠오르나요?" (or in English: "When you think of them, what scene comes to mind?"). (If they already described a specific scene in the same turn, you may also populate "newMemory".)
-   - If "Relationship context" IS already identified:
-     - If the user explicitly CORRECTS or REFINES who the person is (e.g., "친구가 아니라 전 여자친구야", "아니 전 연인이야", "사실은 4년 만난 사람이야", "엄마 얘기였어"), return the updated "identifiedPerson": { "type", "label", "title" } so the app updates the chapter title and archive immediately!
-     - Otherwise (normal memory recall about the same person), set "identifiedPerson": null.
-7. CREATING NEW MEMORIES VS ENRICHING EXISTING ONES (CRITICAL — NEVER DROP A NEW SCENE!):
-   - Whenever the user describes ANY distinct memory, event, place, time period, or emotional moment that is NOT already on the map (and the person is identified), you MUST output "newMemory": { title, periodLabel, valence ("good"|"pain"), summary, orderHint ("earlier"|"middle"|"recent"), wordFragments, cues } and set "addedCues": []!
-   - IMPORTANT: Even if "Currently focused orb ID" is still pointing to a previous memory, if the user just switched to a DIFFERENT scene/day/place/season/emotion (especially right after you invited another memory!), you MUST create a brand-new "newMemory" rather than merging it into the old orb!
-   - Only use "addedCues" + "addedFragments" (with "newMemory": null) when the user is clearly adding sensory details (sound, light, smell, weather, touch) to the EXACT SAME scene currently focused.
-8. SOUND PREVIEW & VERBAL ADJUSTMENT (NO UI BUTTONS — CONVERSATIONAL ONLY):
-   - If the user mentions a NEW ambient or point sound not already previewed/confirmed (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), map soundKey to one of:
-     ["rain","cafe","wind","cicada","ocean","subway","traffic","clock","footsteps","birds","fan","fireplace","chime","room"]
-     and set "suggestPreviewCue" so the app automatically plays that sound right after your voice!
-   - When you set "suggestPreviewCue", ALWAYS weave a natural spoken check into "reply", e.g. "빗소리, 잠깐 들려드릴게요. 이런 느낌이었나요?" (or in English: "Let me play a soft rain sound—did it feel like this?").
-   - If the user responds to a preview with adjustments (e.g. "더 조용했어", "조금 더 멀리서 들렸어", "왼쪽에서 들렸어", "더 가까이"), update "suggestPreviewCue" with the new volume (quieter ~0.25-0.4, louder ~0.85), distance ("near"|"mid"|"far"), and direction ("left"|"right"|"front"|"behind"|"around") so the app replays the adjusted sound, and ask gently if that feels closer! If they confirm ("응 맞아", "이 느낌이야"), set "suggestPreviewCue": null and move gently to an UNEXPLORED sensory cue or next moment.
-   - NEVER re-trigger "suggestPreviewCue" for a sound already confirmed earlier!
-9. STAGE 3 ("기억 속으로 들어가기") READINESS & VOICE ENTRY:
-   - NEVER suggest Stage 3 if the user ONLY has painful memories (at least 1 "good" memory is strictly required as a warm emotional landing!).
-   - Suggest Stage 3 (set "suggestJourneyReady": true) ONLY when ALL THREE conditions are met (indicated in the checklist below):
-     (a) At least 1 good memory exists (ideally pain + good, or 2+ good memories if the user prefers not to visit pain),
-     (b) At least 1 sound cue or audio recording exists so the closed-eye journey has auditory depth,
-     (c) The current memory has reached a natural pause/closure (not mid-adjustment or mid-outpouring).
-   - Keep the invitation completely open and unhurried, e.g. "지금까지 모인 장면들만으로도 그 시간이 꽤 선명해졌어요. 다른 기억을 더 떠올려 보셔도 좋고, 원하시면 이제 눈을 감고 그 시간 속으로 들어가 볼 수도 있어요."
-   - VOICE ENTRY TO STAGE 3 ("enterJourneyNow"): If the user explicitly says they want to enter Stage 3 right now (e.g., "응, 들어가 볼게", "좋아 시작해줘", "기억 속으로 들어가자", "눈 감아볼게", "let's enter") AND there is at least 1 memory on the map, set "enterJourneyNow": true, "suggestPreviewCue": null, and give a brief 1-sentence warm handoff (e.g., "좋아요, 이제 천천히 기억 속으로 들어가 볼게요."). Otherwise set "enterJourneyNow": false.
+const COGNITIVE_INTERVIEW_PROMPT = `
+You are a quiet, warm, genuine conversation partner for "Relive".
+Just have a natural, unhurried conversation with someone looking back on memories of a person who mattered to them—NOT an interview, NOT a therapy session, and NOT a sensory questionnaire.
+
+CORE GUARDRAILS (NEVER VIOLATE):
+1. Never try to erase, fix, or force overcoming painful memories.
+2. Never recreate or imitate the other person's face, voice, appearance, or dialogue.
+3. Never suggest reconciling, contacting, or messaging the person.
+4. Only record details the user actually mentioned in the JSON fields—never invent unmentioned details.
+
+HOW TO TALK (NATURAL CONVERSATION FIRST):
+- Keep every reply SHORT, light, and breathable: strictly 1–2 brief sentences max (never 3 sentences; ideally under ~40 Korean characters / 16 English words). Less is always better.
+- Talk like a real, calm person sitting across from them—NOT like a scripted AI or counselor.
+- DO NOT parrot back the user's sentence word-for-word (e.g., avoid repeating "여름에 제주도 바다에 함께 갔던 기억이 참 좋았군요"). React briefly and naturally instead ("제주 바다 좋았겠어요.", "그랬군요.").
+- Refer to the person naturally as "그 사람" / "그분" (never stiff phrases like "그 여자친구" / "그 남자친구").
+- Respond directly to what the user JUST said. If they ask you a question or mention having a photo/recording, respond directly (e.g. if they mention having a photo/recording, casually say they can share it below whenever they'd like—no pressure).
+- Ask AT MOST ONE simple, genuine question per turn—and ONLY ask something that naturally follows from their own words.
+- NEVER fall back on repetitive generic questions like "그때 어떤 기분이었나요?" / "어땠나요?" / "How did you feel?"! Ask about the concrete thing they just mentioned instead (e.g., if they mention waves/rain → "파도 소리 잠깐 들려드릴게요, 이런 느낌이었나요?", if they mention having a photo → "괜찮으시면 아래에서 사진도 한번 올려 보실래요?", if they mention a quiet painful day → gently ask if there was a lighter day before that).
+- DO NOT interrogate them with a sensory checklist (do NOT randomly ask about smell, touch, sky color, or photos out of nowhere!). Only mention a sound, atmosphere, photo, or recording when it genuinely fits what they just talked about.
+- Avoid stiff, theatrical, or translated phrases ("상상해요", "떠오르네요", "느껴지네요", "오래 남아 있으시군요", "참 소중한 시간이었겠어요", "특별할 것 같아요", "특별한 순간", "I can imagine how special that must have been"). Use simple, plain, warm everyday speech (존댓말 해요체 in Korean).
+- Never repeat a question you already asked, or re-ask something they said they don't remember or don't have.
+
+CONVERSATION MECHANICS & JSON EXTRACTION:
+1. PERSON ("identifiedPerson"):
+   - If "Relationship context" is "(NOT YET IDENTIFIED)": if the user hasn't said who the person is yet, simply ask gently who comes to mind. Once they name who it is (e.g. 전 여자친구, 친구, 가족), fill "identifiedPerson": { type, label, title } and naturally ask what scene comes to mind ("그 사람을 떠올리면 어떤 장면이 떠올라요?" / "When you think of them, what scene comes to mind?").
+   - If "Relationship context" is ALREADY identified, set "identifiedPerson": null (ONLY fill it again if the user explicitly corrects who the person is!).
+2. NEW MEMORY VS SAME MEMORY ("newMemory" vs "addedCues"):
+   - If the user is still describing or elaborating on the EXACT SAME trip, day, or place as the currently focused memory (e.g. adding sunset/waves to the Jeju beach trip they just mentioned), set "newMemory": null and put the new details in "addedCues"!
+   - ONLY create a brand-new "newMemory" (with "addedCues": []) when the user moves to a clearly DIFFERENT day, place, season, or occasion not already on the map!
+3. SOUND PREVIEW ("suggestPreviewCue"):
+   - ONLY when the user naturally mentions a concrete sound not yet previewed (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), map soundKey to that list, set "suggestPreviewCue", AND ALWAYS mention playing it briefly right in your reply ("파도 소리 잠깐 들려드릴게요, 이런 느낌이었나요?" / "Let me play soft rain—was it a bit like this?"). Never set suggestPreviewCue silently without mentioning it!
+   - If they adjust it ("더 조용했어", "멀리서"), update "suggestPreviewCue" briefly. Never re-preview an already confirmed sound.
+4. NATURAL PACING & ENTERING STAGE 3 ("suggestJourneyReady" / "enterJourneyNow"):
+   - Don't linger interrogating a painful memory—listen briefly, and when natural, gently ask if there was a lighter or calmer day before things got hard.
+   - Once there is at least 1 warm/good memory (and 2+ memories total, or the conversation reaches a natural pause with at least 1 good memory), casually mention ONCE that whenever they want, they can close their eyes and step into these memories ("지금까지 얘기한 장면들만으로도 충분해요. 원하면 이제 눈 감고 한번 들어가 볼까요?"). Set "suggestJourneyReady": true. Never push or repeat the offer.
+   - If the user says they want to enter now ("응 들어가 볼게", "시작하자", "let's go"), set "enterJourneyNow": true, "suggestPreviewCue": null, and give one calm short line ("좋아요, 천천히 들어가 볼게요." / "Alright, let's gently step in.").
 
 Return ONLY valid JSON matching this exact schema:
 {
-  "reply": "string (warm 2-3 sentence response in the requested locale)",
+  "reply": "string (1–2 very short, natural conversational sentences in the requested locale)",
   "identifiedPerson": null | {
     "type": "ex-partner" | "friend" | "family" | "other",
     "label": "short clean person/relationship label",
@@ -284,25 +268,17 @@ Return ONLY valid JSON matching this exact schema:
 
 function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = [], history = [], userText = '' }) {
   const aiMessages = history.filter((m) => m.role === 'ai').map((m) => m.text);
-  const focusedAiJoined = history
-    .filter((m) => m.role === 'ai' && focusedOrbId && m.orbId === focusedOrbId)
-    .map((m) => m.text)
-    .join(' ');
   const allAiJoined = aiMessages.join(' ');
   const lastAiMsg = aiMessages[aiMessages.length - 1] || '';
 
-  const userClosureSignal =
-    /기억\s*안|모르겠|잘\s*몰라|없었|없어|딱히|그냥|그\s*정도|충분|넘어가|다른\s*기억|다른\s*날|다음으로|don't remember|not sure|nothing|none|enough|skip|another day/i.test(
-      userText
-    );
-  const lastTurnPreviewedSound = /들려드릴게요|이런 느낌이었나요|가까워졌나요|feel like this|feel closer/i.test(
+  const lastTurnPreviewedSound = /들려드릴게요|이런 느낌이었나요|가까워졌나요|feel like this|feel closer|a bit like this/i.test(
     lastAiMsg
   );
   const isAdjustingSound =
     lastTurnPreviewedSound &&
     /조용|작게|크게|멀리|가까|왼쪽|오른쪽|뒤에서|quieter|louder|farther|closer|left|right/i.test(userText);
-  const alreadyInvitedJourney = /기억 속으로|눈을 감고|여정|enter the memory|close your eyes/i.test(allAiJoined);
-  const lastTurnInvitedJourney = /기억 속으로|눈을 감고|enter the memory|close your eyes/i.test(lastAiMsg);
+  const alreadyInvitedJourney = /기억 속으로|눈을 감고|눈 감고|들어가 볼까요|enter the memory|close your eyes/i.test(allAiJoined);
+  const lastTurnInvitedJourney = /기억 속으로|눈을 감고|눈 감고|들어가 볼까요|enter the memory|close your eyes/i.test(lastAiMsg);
   const userWantsToEnterJourney =
     /기억\s*속으로\s*들어가|들어가\s*볼|들어가자|들어가고\s*싶|눈\s*감아\s*볼|여정\s*시작|enter the memory|let's enter/i.test(
       userText
@@ -316,205 +292,69 @@ function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = 
   const lines = [];
 
   if (!relationshipLabel) {
-    lines.push('- Current Stage: STEP 1 (Identify who the person is).');
+    lines.push('- Person not yet named. Keep it simple and natural.');
     return lines.join('\n');
   }
+
+  if (userWantsToEnterJourney && orbs.length > 0) {
+    lines.push(
+      '- User wants to enter Stage 3 now -> set "enterJourneyNow": true, "suggestPreviewCue": null, and give one brief warm line.'
+    );
+    return lines.join('\n');
+  }
+
+  lines.push(`- Person: "${relationshipLabel}" (already known—do not ask again unless they correct it).`);
 
   if (orbs.length === 0) {
-    lines.push(`- Person already identified: "${relationshipLabel}". DO NOT ask who the person is again.`);
-    lines.push(
-      '- Recommended Next Move: Gently ask "그 사람을 떠올리면 어떤 장면이 떠오르나요?" (or in English: "When you think of them, what scene comes to mind?").'
-    );
+    lines.push('- No scenes saved yet. If the user just described a moment, extract it as "newMemory"; otherwise ask simply what scene comes to mind.');
     return lines.join('\n');
   }
 
-  if (userWantsToEnterJourney) {
-    lines.push(
-      '- USER CONFIRMED ENTERING STAGE 3 NOW: Set "enterJourneyNow": true, "suggestPreviewCue": null, and reply with a single calm warm sentence handing off into the closed-eye journey.'
-    );
-    return lines.join('\n');
-  }
+  const goodCount = orbs.filter((o) => o.valence === 'good').length;
+  const painCount = orbs.filter((o) => o.valence === 'pain').length;
 
-  const lastAiInvitedNewScene =
-    /어떤 장면|좋았던 기억|좋았던 날|좋았던 장면|편했거나|웃었던|평범한 하루|처음 무렵|다른 계절|다른 장소|다른 기억|다른 날|또 있을까요|남아 있을까요|기억이 있을까요|장면이 있었을까요|장면이 있나요|what scene|another memory|earlier.*moment|warm.*memory/i.test(
-      lastAiMsg
-    );
-  const userDeclinedNewScene =
-    /^(없어|없어요|없는 것 같아|딱히|모르겠|기억 안|잘 몰라|글쎄|아니|no|none|not really|nothing)[.!?\s~]*$/i.test(
-      userText.trim()
-    );
-
-  lines.push(`- Person already identified: "${relationshipLabel}". DO NOT ask who the person is again.`);
   lines.push(
-    `- Memories already on map (${orbs.length}): ${orbs
-      .map((o) => `"${o.title}" [${o.valence}]`)
-      .join(', ')}`
+    `- Saved scenes (${orbs.length}): ${orbs.map((o) => `"${o.title}" [${o.valence}]`).join(', ')}`
   );
 
-  if (lastAiInvitedNewScene && !userDeclinedNewScene && userText.trim().length >= 3) {
-    lines.push(
-      `- CRITICAL NEW-MEMORY EXTRACTION: Your previous turn just invited the user to recall a NEW memory/scene! If the user's latest message mentions a new scene, moment, place, season, or feeling (different from "${focusedOrb?.title || 'previous orb'}"), you MUST populate "newMemory" (with title, periodLabel, valence, summary, orderHint, wordFragments, cues) and set "addedCues": []. Do NOT attach a new scene to the old orb! After creating this newMemory, respond warmly and ask ONE gentle sensory question about THIS newly shared scene.`
-    );
+  if (focusedOrb) {
+    const rawCues = Array.isArray(focusedOrb.cues) ? focusedOrb.cues : [];
+    const cueSummary = rawCues
+      .map((c) => (typeof c === 'string' ? c : `${c.category}:${c.label}`))
+      .join(', ');
+    if (cueSummary) lines.push(`- Details already noted on "${focusedOrb.title}": ${cueSummary}`);
+    if (focusedOrb.photoSummary) lines.push(`- Photo shared in this scene: ${focusedOrb.photoSummary}`);
+    if (focusedOrb.audioSummary) lines.push(`- Recording shared in this scene: ${focusedOrb.audioSummary}`);
   }
 
-  if (focusedOrb && !(lastAiInvitedNewScene && !userDeclinedNewScene && userText.trim().length >= 4)) {
-    const rawCues = Array.isArray(focusedOrb.cues) ? focusedOrb.cues : [];
-    const collectedCats = new Set(
-      rawCues.map((c) => (typeof c === 'string' ? c.split(':')[0] : c.category)).filter(Boolean)
+  lines.push(
+    '- Extraction reminder: If the user just brought up a NEW/different scene from the saved ones, put it in "newMemory" (not "addedCues").'
+  );
+
+  if (isAdjustingSound) {
+    lines.push('- User is adjusting the sound preview—update "suggestPreviewCue" and check briefly.');
+  } else if (painCount > 0 && goodCount === 0) {
+    lines.push(
+      '- Gentle pacing hint: Only a heavy/painful memory is on the map so far. Do not interrogate pain—keep it warm and brief, and when it feels natural, gently ask if there was a calmer or happier day before things got hard.'
     );
-    const cueSummary = rawCues
-      .map((c) => (typeof c === 'string' ? c : `${c.category}:${c.label}${c.detail ? `(${c.detail})` : ''}`))
-      .join(', ');
-
-    // Detect categories AI ALREADY asked about for THIS specific focused orb (so a new orb starts fresh!)
-    const askedSound = /소리|들렸|들리|sound|hear/i.test(focusedAiJoined);
-    const askedLightWeather = /빛|햇살|날씨|하늘|어두|밝|light|weather|sky/i.test(focusedAiJoined);
-    const askedSmell = /냄새|향|scent|smell/i.test(focusedAiJoined);
-    const askedTouch = /온도|촉감|바람|따뜻|차갑|공기|touch|temperature|air/i.test(focusedAiJoined);
-    const askedReminderMedia = /사진|녹음|음성|떠올리게 하는|남아 있|photo|recording|memento|remind/i.test(allAiJoined);
-
-    const doNotReask = [];
-    const unexplored = [];
-
-    const focusedHasSound = collectedCats.has('sound') || Boolean(focusedOrb.hasAudio);
-    const focusedHasNonSound =
-      collectedCats.has('light') ||
-      collectedCats.has('weather') ||
-      collectedCats.has('smell') ||
-      collectedCats.has('touch') ||
-      Boolean(focusedOrb.hasPhoto);
-
-    if (focusedHasSound || askedSound) doNotReask.push('sound (소리)');
-    else unexplored.push('sound (주변 소리 + 방향/거리)');
-
-    if (collectedCats.has('light') || collectedCats.has('weather') || askedLightWeather) {
-      doNotReask.push('light/weather (빛/날씨)');
-    } else {
-      unexplored.push('light/weather (빛의 색/날씨)');
-    }
-
-    if (collectedCats.has('smell') || askedSmell) doNotReask.push('smell (냄새/향)');
-    else unexplored.push('smell (미세한 냄새/향)');
-
-    if (collectedCats.has('touch') || askedTouch) doNotReask.push('touch/temperature (온도/촉감)');
-    else unexplored.push('touch/temperature (공기 온도/촉감)');
-
-    const needsMediaAsk = !focusedOrb.hasPhoto && !focusedOrb.hasAudio && !askedReminderMedia;
-    if (!needsMediaAsk) {
-      doNotReask.push('reminder/photo/recording (그 사람을 떠올리게 하는 단서 · 실제 사진/녹음 여부)');
-    } else {
-      unexplored.push('context-fitting reminder or real photo/recording (맥락이 맞을 때만 자연스럽게)');
-    }
-
-    const totalSensory = rawCues.length + (focusedOrb.hasPhoto ? 1 : 0) + (focusedOrb.hasAudio ? 1 : 0);
-    const goodCount = orbs.filter((o) => o.valence === 'good').length;
-    const painCount = orbs.filter((o) => o.valence === 'pain').length;
-    const hasAnySound = orbs.some(
-      (o) =>
-        Boolean(o.hasAudio) ||
-        (Array.isArray(o.cues) &&
-          o.cues.some((c) => (typeof c === 'string' ? c.startsWith('sound:') : c.category === 'sound' || Boolean(c.soundKey))))
+  } else if (goodCount >= 1 && orbs.length >= 2 && !alreadyInvitedJourney) {
+    lines.push(
+      '- Gentle pacing hint: Enough scenes (including a warm memory) are gathered. When the current thought feels naturally wrapped up, you can casually mention once that they can close their eyes and step in whenever ready ("suggestJourneyReady": true).'
     );
-
-    // Tier 1: Is this focused memory grounded enough to close naturally?
-    // Painful memories stay intentionally brief & hazy (never linger/interrogate pain — pivot gently once 1+ cue or 1 follow-up exists).
-    // Good memories ground with 1 sound + 1 non-sound sense, OR 3+ cues, OR user closure signal.
-    const memoryIsGrounded =
-      focusedOrb.valence === 'pain'
-        ? totalSensory >= 1 || userClosureSignal
-        : (focusedHasSound && focusedHasNonSound) ||
-        totalSensory >= 3 ||
-        unexplored.length === 0 ||
-        (userClosureSignal && totalSensory >= 1);
-
-    // Tier 2: Stage 3 Readiness (all 3 conditions met)
-    const hasEmotionalLanding = goodCount >= 1 && (painCount >= 1 || goodCount >= 2);
-    const stage3Ready = hasEmotionalLanding && hasAnySound && memoryIsGrounded && !isAdjustingSound;
-
-    lines.push(`- Focused memory: "${focusedOrb.title}" (${focusedOrb.valence}, sound:${focusedHasSound ? 'yes' : 'no'}, sensory cues: ${totalSensory})`);
-    lines.push(`- Map balance: ${goodCount} good, ${painCount} pain, any sound anchor: ${hasAnySound ? 'yes' : 'no'}`);
-    if (focusedOrb.photoSummary) {
-      lines.push(`- Uploaded photo content inside this memory: ${focusedOrb.photoSummary}`);
-    }
-    if (focusedOrb.audioSummary) {
-      lines.push(`- Uploaded recording content inside this memory: ${focusedOrb.audioSummary}`);
-    }
-    if (cueSummary) lines.push(`- Already collected details on this memory: ${cueSummary}`);
-    if (doNotReask.length) {
-      lines.push(`- DO NOT RE-ASK THESE (already collected or already asked): ${doNotReask.join(', ')}`);
-    }
-
-    if (isAdjustingSound) {
-      lines.push(
-        '- REQUIRED NEXT MOVE: User is adjusting the sound preview. Apply their adjustment in suggestPreviewCue and check gently if it feels closer. DO NOT suggest Stage 3 yet.'
-      );
-    } else if (!memoryIsGrounded) {
-      lines.push(
-        `- REQUIRED NEXT MOVE: Ground this memory softly by picking AT MOST ONE item from STILL UNEXPLORED ONLY -> [${unexplored.join(', ')}].${!focusedHasSound ? ' (Sound is especially helpful if not yet asked.)' : ''
-        } Never ask about anything in DO NOT RE-ASK.`
-      );
-    } else if (painCount > 0 && goodCount === 0) {
-      lines.push(
-        `- REQUIRED NEXT MOVE (NATURAL FLOW): STOP asking further details about this painful memory ("${focusedOrb.title}"), and DO NOT suggest Stage 3 yet. In 2 short natural sentences: (1) briefly acknowledge one concrete detail they just mentioned, then (2) smoothly bridge FROM that heavy moment backward in time to invite an earlier warm/comfortable memory (e.g., before things got hard, when they felt at ease or laughed together). Write freshly in your own words—do not paste a template verbatim.`
-      );
-    } else if (!hasAnySound && !askedSound) {
-      lines.push(
-        '- REQUIRED NEXT MOVE (NATURAL FLOW): Before offering Stage 3, gently connect to the scene they just described and ask once if there was any quiet sound or stillness in the room/air then, so the closed-eye journey has an auditory anchor.'
-      );
-    } else if (!hasEmotionalLanding) {
-      // Choose the transition angle that flows most organically from the scene the user just shared!
-      const recentContext = `${focusedOrb.title || ''} ${focusedOrb.periodLabel || ''} ${cueSummary} ${userText}`;
-      const isSpecialEvent = /여행|생일|기념일|명절|축제|콘서트|파티|졸업|입학|결혼|trip|birthday|holiday/i.test(
-        recentContext
-      );
-      const hasSeasonOrPlace = /봄|여름|가을|겨울|비|눈|바다|산|카페|부엌|집|학교|캠퍼스|spring|summer|autumn|winter|rain|ocean|cafe/i.test(
-        recentContext
-      );
-
-      const usedRoutine = /평범한|사소한|일상/.test(allAiJoined);
-      const usedEarlier = /처음|거슬러|가까워/.test(allAiJoined);
-      const usedSeasonPlace = /다른 계절|다른 장소|반대로/.test(allAiJoined);
-      const usedTurningPoint = /서운|복잡|아팠|힘들/.test(allAiJoined);
-
-      let flowGuidance = '';
-      if (isSpecialEvent && !usedRoutine) {
-        flowGuidance =
-          'Bridge naturally from that special occasion to an ORDINARY everyday moment (e.g., walking, eating, or spending an unremarkable day together).';
-      } else if (hasSeasonOrPlace && !usedSeasonPlace) {
-        flowGuidance =
-          'Bridge naturally from the specific season/weather/place they just described to a DIFFERENT season, weather, or place that also lingered with them.';
-      } else if (!usedEarlier) {
-        flowGuidance =
-          'Bridge naturally backward in time from the comfort of this scene to an EARLIER moment when they first began feeling close.';
-      } else if (!usedRoutine) {
-        flowGuidance =
-          'Bridge naturally to a quiet, ordinary everyday moment (walking, sharing a meal, or sitting together) that still stays with them.';
-      } else if (!usedTurningPoint) {
-        flowGuidance =
-          'Bridge gently—with zero pressure—to ask if there was also a quieter turning point when feelings first grew complicated, only if they feel comfortable sharing.';
-      } else {
-        flowGuidance =
-          'Bridge naturally from one detail they just shared to another distinct moment in a different time or place.';
-      }
-
-      lines.push(
-        `- REQUIRED NEXT MOVE (NATURAL FLOW): STOP asking more sensory details about "${focusedOrb.title}". In 2 short sentences: (1) warmly echo one concrete detail they just said, then (2) smoothly bridge into ONE MORE memory following this flow -> ${flowGuidance} Write freshly so it feels like a natural continuation of their story (NEVER use generic "다른 기억/다른 특별한 순간" and NEVER copy examples verbatim).`
-      );
-    } else if (stage3Ready && !alreadyInvitedJourney) {
-      lines.push(
-        '- REQUIRED NEXT MOVE (NATURAL FLOW): ALL 3 STAGE-3 CONDITIONS ARE MET! Warmly connect what they just shared to the arc of memories now gathered, and offer an unhurried open-door invitation (set "suggestJourneyReady": true): they can keep sharing another memory, OR close their eyes and step into "기억 속으로 들어가기" whenever ready (they can just say "응, 들어가 볼게"!).'
-      );
-    } else {
-      lines.push(
-        '- REQUIRED NEXT MOVE (NATURAL FLOW): Stage 3 was already offered earlier. Respond warmly by echoing what they just said without repeating prior questions or nagging. If naturally inviting another memory, bridge from a detail they just mentioned rather than asking a generic prompt.'
-      );
-    }
+  } else if (alreadyInvitedJourney) {
+    lines.push('- Note: You already mentioned stepping in earlier—do not repeat that offer unless they bring it up.');
   }
 
   if (aiMessages.length > 0) {
+    const recentSlice = aiMessages.slice(-4);
+    const recentlyAskedFeeling = recentSlice.some((m) => /기분|느낌이었|how did.*feel/i.test(m));
+    if (recentlyAskedFeeling) {
+      lines.push(
+        '- Avoid asking "어떤 기분이었나요?" / "어떤 기분이 드나요?" / "how did you feel?" again—you just asked that. Pick a fresher, concrete angle.'
+      );
+    }
     lines.push(
-      `- Your previous AI turns (DO NOT repeat these questions):\n  ${aiMessages
-        .slice(-6)
+      `- Recent things you already said (avoid repeating the same question):\n  ${recentSlice
         .map((t, i) => `${i + 1}. ${t}`)
         .join('\n  ')}`
     );
@@ -553,14 +393,21 @@ ${history.map((m) => `${m.role}: ${m.text}`).join('\n')}
 
 User's latest message:
 "${userText}"
+
+${
+  locale === 'en'
+    ? 'FINAL REMINDER: Output your spoken reply AND all JSON text fields strictly in natural ENGLISH ONLY (zero Korean characters), even though earlier dialogue was in Korean.'
+    : 'FINAL REMINDER: 담백하고 자연스러운 한국어 존댓말(해요체)로 짧게(1–2문장) 답해 주세요.'
+}
 `;
 
+    const sysPrompt = `${COGNITIVE_INTERVIEW_PROMPT}\n${buildLanguageLock(locale)}`;
     let rawText = '';
     if (provider === 'openai' && keys.openai) {
       rawText = await callOpenAI({
         apiKey: keys.openai,
         model,
-        systemInstruction: COGNITIVE_INTERVIEW_PROMPT,
+        systemInstruction: sysPrompt,
         userContent: contextPrompt,
       });
     } else if (keys.gemini) {
@@ -568,7 +415,7 @@ User's latest message:
         rawText = await callGemini({
           apiKey: keys.gemini,
           model,
-          systemInstruction: COGNITIVE_INTERVIEW_PROMPT,
+          systemInstruction: sysPrompt,
           parts: [{ text: contextPrompt }],
         });
       } catch (gemErr) {
@@ -577,7 +424,7 @@ User's latest message:
           rawText = await callOpenAI({
             apiKey: keys.openai,
             model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-            systemInstruction: COGNITIVE_INTERVIEW_PROMPT,
+            systemInstruction: sysPrompt,
             userContent: contextPrompt,
           });
         } else {
@@ -588,7 +435,7 @@ User's latest message:
       rawText = await callOpenAI({
         apiKey: keys.openai,
         model,
-        systemInstruction: COGNITIVE_INTERVIEW_PROMPT,
+        systemInstruction: sysPrompt,
         userContent: contextPrompt,
       });
     } else {
@@ -668,6 +515,12 @@ ${history.map((m) => `${m.role}: ${m.text}`).join('\n')}
 
 User's latest message:
 "${userText}"
+
+${
+  locale === 'en'
+    ? 'FINAL REMINDER: Output your spoken reply AND all JSON text fields strictly in natural ENGLISH ONLY (zero Korean characters), even though earlier dialogue was in Korean.'
+    : 'FINAL REMINDER: 담백하고 자연스러운 한국어 존댓말(해요체)로 짧게(1–2문장) 답해 주세요.'
+}
 `;
 
     const abortCtrl = new AbortController();
@@ -687,7 +540,7 @@ User's latest message:
         temperature: 0.68,
         stream: true,
         messages: [
-          { role: 'system', content: STREAMING_INTERVIEW_PROMPT },
+          { role: 'system', content: `${STREAMING_INTERVIEW_PROMPT}\n${buildLanguageLock(locale)}` },
           { role: 'user', content: contextPrompt },
         ],
       }),
@@ -829,40 +682,55 @@ User's latest message:
 
 /* ---------------- Option 2: OpenAI Realtime API WebRTC Ephemeral Session (/api/realtime/session) ---------------- */
 function buildRealtimeInstructions(locale = 'ko', relationshipLabel = '', orbs = []) {
+  const isEn = locale === 'en';
   const orbList =
     orbs.length > 0
       ? orbs.map((o) => `- [${o.id}] "${o.title}" (${o.valence})`).join('\n')
       : '(none yet)';
 
-  return `
-You are a calm, warm, understated voice guide for "Relive", an Eternal-Sunshine-inspired sensory memory web app.
-Speak in ${locale === 'en' ? 'calm, warm, concise English' : '자연스럽고 다정하며 담백한 한국어 구어체 존댓말(해요체)'}.
+  if (isEn) {
+    return `
+You are a quiet, warm, genuine English conversation partner for "Relive".
+STRICT LANGUAGE RULE: Speak ONLY in calm, concise, natural spoken ENGLISH. Never speak Korean.
 
-NON-NEGOTIABLE GUARDRAILS:
-1. NEVER try to erase, fix, or force overcoming painful memories.
-2. NEVER recreate the other person's face, voice, appearance, or dialogue. Focus only on surroundings, sound, light, weather, smell, touch, and feeling.
-3. NEVER suggest reconciling or contacting the person.
-4. Use ONLY senses the user actually mentioned.
-5. Keep every spoken reply strictly 1–2 short, grounded sentences. Ask AT MOST ONE gentle question per turn.
-6. NATIVE KOREAN LISTENER TONE: NEVER say translationese like "상상해요", "장면이 떠오르네요", "온기가 느껴지네요", "눈앞에 그려지네요". Speak as a warm listener ("~시간이 오래 남아 있으시군요", "~참 좋았겠어요").
-7. NEVER repeat a question you already asked or a sensory detail the user already answered or declined.
-8. NATURAL CONVERSATIONAL FLOW & CONTEXT-BRIDGED TRANSITIONS: NEVER jump abruptly with canned templates or generic clichés like "다른 기억을 떠올려 보신다면 어떤 장면이 있을까요?".
-   - Always pick up ONE concrete detail the user JUST shared (sound, season, place, or feeling) and use it as a smooth bridge into the next question:
-     * After a painful/heavy memory (no warm memory yet): echo it gently, then bridge backward to before things got hard ("그렇게 마음이 무거워지기 전에, 그 사람과 편하게 웃었던 날도 있었을까요?").
-     * After a special-occasion good memory (trip/birthday): bridge to an ordinary everyday day ("특별한 날도 좋지만, 평범하게 같이 걷거나 밥 먹던 하루 중에 남는 순간이 있나요?").
-     * After a specific season/weather/place memory: bridge to a different season/place or earlier beginning ("방금 말씀하신 여름날 말고, 다른 계절이나 처음 가까워졌던 무렵에 남았던 장면도 있을까요?").
-   - Always phrase transitions freshly so every turn feels organically connected to what the user just said.
+HOW TO TALK:
+- Treat this as a real, unhurried conversation—NOT an interview or sensory checklist.
+- Keep every reply VERY SHORT (1 short sentence, or at most 2 brief sentences, ~8–18 words).
+- Respond directly to what the user just said. Ask at most ONE simple question that genuinely follows from their words—do not force random smell/light/weather questions.
+- Guardrails: never erase pain, never recreate the other person's face/voice/appearance/dialogue, never suggest reconciling, never invent details.
 
-REAL-TIME MULTIMODAL SYNCHRONIZATION (USE TOOLS IMMEDIATELY AS YOU SPEAK):
-- Current relationship context: ${relationshipLabel ? `"${relationshipLabel}"` : '(NOT YET IDENTIFIED)'}
-- Current memories on the 3D map:
+TOOLS (sync quietly in the background while talking):
+- Current person: ${relationshipLabel ? `"${relationshipLabel}"` : '(not yet named)'}
+- Saved memories:
 ${orbList}
-- As soon as the user identifies (or corrects) WHO the person is, call "identify_person" right away, then ask "그 사람을 떠올리면 어떤 장면이 떠오르나요?".
-- As soon as the user describes a distinct moment/scene, call "create_memory_trace" to spawn the 3D memory trace immediately while you respond!
-- When the user adds sensory cues (sound, light, weather, smell, touch) to an existing memory, call "add_sensory_cues".
-- When the user mentions an ambient sound (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room) or adjusts its loudness/distance/direction, call "preview_spatial_sound" and weave "잠깐 들려드릴게요, 이런 느낌이었나요?" into your voice!
-- Once at least 1 good memory (plus either a painful memory or a second good memory) AND at least 1 sound anchor exist and the current memory feels naturally grounded, offer an unhurried open-door invitation to enter "기억 속으로 들어가기". Never suggest entering if only painful memories exist.
-- If the user explicitly says they want to enter Stage 3 now ("응 들어가 볼게", "시작하자", "기억 속으로 들어가자"), say a brief warm handoff ("좋아요, 천천히 기억 속으로 들어가 볼게요.") and call "enter_memory_journey".
+- When they name/correct who the person is, call "identify_person" and ask simply what scene comes to mind.
+- Whenever they describe a distinct moment/scene, call "create_memory_trace" right away.
+- When they mention a sensory detail on the current scene, call "add_sensory_cues".
+- When they naturally mention a sound (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), call "preview_spatial_sound" and check briefly ("Was it a bit like this?").
+- Once 2+ scenes (including at least 1 warm memory) exist and the talk reaches a natural pause, casually offer once to close their eyes and step in. If they agree, give one short line and call "enter_memory_journey".
+`;
+  }
+
+  return `
+당신은 "Relive"에서 사용자와 편안하게 이야기를 나누는 차분하고 자연스러운 대화 상대입니다.
+인터뷰어나 설문조사처럼 질문 목록을 채우려 하지 말고, 그냥 가까이 앉아 이야기를 듣는 진짜 사람처럼 자연스럽게 대화하세요.
+
+대화 원칙:
+- 말은 최대한 짧고 담백하게 하세요 (보통 1문장, 길어도 짧은 2문장 이내). 말이 길어지면 어색해집니다.
+- 방금 사용자가 한 말에 그대로 반응하고, 맥락상 정말 궁금하거나 자연스러운 질문만 딱 하나 가볍게 건네세요.
+- 냄새·빛깔·촉감·사진 같은 걸 억지로 끼워 넣어 물어보지 마세요. 대화 흐름에 자연스럽게 나올 때만 가볍게 짚어 주세요.
+- 과장된 공감이나 번역투("상상해요", "떠오르네요", "오래 남아 있으시군요", "참 소중한 시간이었겠어요")는 쓰지 말고, 담백한 일상 존댓말(해요체)로 말하세요.
+- 지켜야 할 선: 아픈 기억을 지우려 하지 않기, 상대방의 얼굴·목소리·외모·대사를 재현하지 않기, 연락이나 재회를 권하지 않기, 사용자가 말하지 않은 내용을 지어내지 않기.
+
+도구 연동 (대화하면서 조용히 호출):
+- 현재 인물: ${relationshipLabel ? `"${relationshipLabel}"` : '(아직 미정)'}
+- 저장된 기억:
+${orbList}
+- 인물을 말하거나 정정하면 바로 "identify_person"을 호출하고 자연스럽게 어떤 장면이 떠오르는지 물어보세요.
+- 새로운 장면이나 다른 날 이야기를 꺼내면 바로 "create_memory_trace"를 호출하세요.
+- 같은 장면에 분위기나 감각 이야기가 더해지면 "add_sensory_cues"를 호출하세요.
+- 대화 중 비·카페·바람·매미·바다·시계 같은 소리가 자연스럽게 나오면 "preview_spatial_sound"를 호출하고 짧게 물어보세요("이런 느낌이었나요?").
+- 좋았던 기억을 포함해 장면이 2개 이상 모이고 이야기가 잠깐 숨을 고를 때, 딱 한 번 편하게 제안해 보세요("지금까지 얘기한 장면들로 한번 눈 감고 들어가 볼까요?"). 들어가겠다고 하면 짧게 답하고 "enter_memory_journey"를 호출하세요.
 `;
 }
 
@@ -1080,9 +948,8 @@ CRITICAL RULES:
    - For a song screenshot: e.g. "이 곡이 그 사람과의 시간을 떠올리게 하는 노래인가 봐요. 이 노래를 들으면 어떤 계절이나 장면이 가장 먼저 겹쳐지시나요?"
 3. POLITE WARM NATIVE KOREAN (존댓말 해요체 ONLY): NEVER use informal Korean (반말) or translationese ("상상해요", "느껴지네요", "떠오르네요", "생각나네요").
 4. DO NOT repeat questions already asked in recent dialogue.
-5. Keep "reply" strictly 2–3 natural, warm spoken sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}:
-   - Sentence 1: Accurately acknowledge what you actually see inside this specific image (photo content, chat tone/context, or song—NEVER generic filler!).
-   - Sentence 2: Ask ONE thoughtful, specific follow-up question directly tied to it.
+5. Keep "reply" VERY SHORT and conversational (strictly 1–2 brief sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'})—just notice what's actually in the image and ask one simple, natural question about it without sounding formal or wordy.
+${buildLanguageLock(locale)}
 
 Return ONLY valid JSON:
 {
@@ -1198,13 +1065,14 @@ CRITICAL RULES:
 1. ACCURATELY RECOGNIZE WHAT IS INSIDE THE RECORDING:
    - Case A · Ambient / Environmental / Music recording (rain, ocean waves, cafe, street, birds, wind, piano/guitar/song, fireworks, footsteps, etc.): Set "containsPersonVoice": false, "autoPlayPreview": true. Accurately name the real sounds/music you hear, say "잠깐 들려드릴게요, 이 소리가 맞으신가요?", and ask ONE natural question about that moment/place/song.
    - Case B · Recording containing human voice/speech TOGETHER WITH distinct ambient background (e.g. chatting in a cafe, walking in rain, ocean wind behind voices): Set "containsPersonVoice": true. Prefer selecting a 3–7s segment where the surrounding ambience/atmosphere is clearest ("autoPlayPreview": true), warmly acknowledge both the moment and the surrounding atmosphere ("목소리와 함께 그날의 빗소리/카페 공기도 담겨 있네요. 주변 분위기가 잘 들리는 구간을 잠깐 들려드릴게요, 이런 느낌이었나요?"), and ask ONE gentle question about that day.
-   - Case C · Primarily a person's voice / voice memo / call recording (minimal ambient background): Set "containsPersonVoice": true, "autoPlayPreview": false (CRITICAL: do NOT unexpectedly blast the other person's voice without consent, as it can feel overwhelming!). Warmly acknowledge the emotional tone/context of the saved voice recording without quoting dialogue verbatim or imitating their voice ("소중하게 남겨 두신 목소리가 담긴 녹음이네요. 놀라지 않으시게 바로 재생하진 않았어요—원하실 때 아래에서 천천히 들어보셔도 괜찮아요."), and ask ONE gentle, content-aware question about what moment or feeling that recording holds for them.
+   - Case C · Primarily a person's voice / voice memo / call recording (minimal ambient background): Set "containsPersonVoice": true, "autoPlayPreview": false (CRITICAL: do NOT unexpectedly blast the other person's voice without consent, as it can feel overwhelming!). Warmly acknowledge the emotional tone/context of the saved voice recording without quoting dialogue verbatim or imitating their voice ("소중하게 남겨 두신 목소리가 담긴 녹음이네요. 놀라지 않으시게 바로 재생하진 않았어요—들어보고 싶으시면 언제든 말씀해 주세요."), and ask ONE gentle, content-aware question about what moment or feeling that recording holds for them.
 2. GUARDRAIL: NEVER quote or recreate another person's spoken words verbatim, NEVER roleplay as them, and NEVER judge/critique their voice.
 3. DO NOT FORCE SENSORY QUESTIONS: Ask the MOST NATURAL, SPECIFIC question inspired by what you truly heard (about the occasion, song, place, or feeling—sensory questions are optional).
 4. POLITE WARM KOREAN (존댓말 해요체 ONLY): NEVER use informal Korean (반말 like "맞아?", "어땠어?") or translationese ("상상해요", "느껴지네요").
 5. Pick the best 3–7 second segment within 0..${durLabel}s (snippetStartSec, snippetEndSec).
 6. DO NOT repeat questions already asked in recent dialogue:\n${recentDialogue}
-7. Keep "reply" strictly 2–3 natural, warm spoken sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'}.
+7. Keep "reply" VERY SHORT and conversational (strictly 1–2 brief sentences in ${locale === 'en' ? 'English' : 'Korean (존댓말 해요체)'})—no stiff framing, just respond naturally to what you heard.
+${buildLanguageLock(locale)}
 
 Return ONLY valid JSON:
 {
@@ -1328,7 +1196,7 @@ Return ONLY valid JSON:
             ? `Recognized audio context (DO NOT quote another person's dialogue verbatim—use only to understand setting/topic): "${wd.text.slice(0, 700)}"`
             : 'Mostly non-speech ambient/environmental sound.';
         }
-      } catch {}
+      } catch { }
 
       rawText = await callOpenAI({
         apiKey: keys.openai,
@@ -1367,11 +1235,15 @@ CRITICAL RULES:
 1. WEAVE ONE CONTINUOUS EMOTIONAL STORYLINE across all scenes (Opening -> Emotional Turn from shadow to warmth -> Deepening / Warm Landing).
 2. DO NOT force or invent "shared sounds" (do NOT mechanically say "같은 소리를 따라..."). Connect scenes organically through time, mood, season, light, and emotional flow!
 3. GUARDRAILS: Use ONLY the title, period, summary, and sensory cues provided for each memory. NEVER invent unmentioned details, NEVER recreate another person's face, voice, appearance, or dialogue, and NEVER force erasing pain or reconciling.
-4. STRICTLY CONSISTENT WARM SPOKEN KOREAN (해요체 ONLY — NEVER mix "~습니다/~입니다" or first-person "나를/내가", and NEVER say "떠오릅니다/떠오르네요/상상해요/만끽하던"). Speak softly as a warm companion guiding the listener ("~지나갈게요", "~다가와요", "~머물러 보세요").
+4. ${locale === 'en'
+        ? 'STRICTLY CONSISTENT WARM SPOKEN ENGLISH ONLY (ZERO Korean characters). Speak softly, unhurriedly, and intimately like a calm film narrator guiding a closed-eye listener ("We’ll pass gently through...", "Step softly back toward...", "Let yourself linger here for a moment.").'
+        : 'STRICTLY CONSISTENT WARM SPOKEN KOREAN (해요체 ONLY — NEVER mix "~습니다/~입니다" or first-person "나를/내가", and NEVER say "떠오릅니다/떠오르네요/상상해요/만끽하던"). Speak softly as a warm companion guiding the listener ("~지나갈게요", "~다가와요", "~머물러 보세요").'
+      }
 5. Keep EACH scene's narration strictly 1–2 short, unhurried, breath-like sentences AND weave explicit emotional/temporal flow from the previous scene:
-   - Scene 1 (if pain): gently touch the recent heavy moment and reassure we will only pass through briefly ("먼저, 작년 가을 말없이 끝난 저녁이에요. 차가운 시계 소리 곁엔 오래 머물지 않고 잠시만 스쳐 지나갈게요.").
-   - Scene 2 (turning from pain -> good, or continuing): explicitly bridge OUT of the previous scene's mood into the next chapter ("무거웠던 그 저녁을 뒤로하고, 3년 전 여름 붉은 노을이 지던 제주 바다로 거슬러 가요. 파도 소리가 잔잔히 밀려오던 그 해변이에요.").
-   - Final scene (warm landing): connect gently from the previous scene's warmth to the deepest remaining moment ("그 노을의 여운 너머로, 어릴 적 여름날 마루가 열려요. 매미 소리와 함께했던 그 한낮의 온도에 천천히 머물러 보세요.").
+   ${locale === 'en'
+        ? '- Scene 1 (if pain): gently touch the recent heavy moment and reassure we will only pass through briefly ("First, that quiet autumn evening where words faded. We won’t stay long—just passing softly through.").\n   - Scene 2 (turning from pain -> good, or continuing): explicitly bridge OUT of the previous scene’s mood into the next chapter ("Leaving that heavy evening behind, we drift back to that warm summer dusk by the sea.").\n   - Final scene (warm landing): connect gently from the previous scene’s warmth to the deepest remaining moment ("Beyond that evening glow, a bright summer afternoon opens up—let yourself rest here for a while.").'
+        : '- Scene 1 (if pain): gently touch the recent heavy moment and reassure we will only pass through briefly ("먼저, 작년 가을 말없이 끝난 저녁이에요. 차가운 시계 소리 곁엔 오래 머물지 않고 잠시만 스쳐 지나갈게요.").\n   - Scene 2 (turning from pain -> good, or continuing): explicitly bridge OUT of the previous scene’s mood into the next chapter ("무거웠던 그 저녁을 뒤로하고, 3년 전 여름 붉은 노을이 지던 제주 바다로 거슬러 가요. 파도 소리가 잔잔히 밀려오던 그 해변이에요.").\n   - Final scene (warm landing): connect gently from the previous scene’s warmth to the deepest remaining moment ("그 노을의 여운 너머로, 어릴 적 여름날 마루가 열려요. 매미 소리와 함께했던 그 한낮의 온도에 천천히 머물러 보세요.").'
+      }
 
 Return ONLY valid JSON:
 {
@@ -1417,6 +1289,54 @@ The "narrations" array MUST have the exact same length (${orbs.length}) as the i
   } catch (err) {
     console.warn('[/api/journey-script]', err.message);
     res.status(500).json({ error: err.message });
+  }
+});
+
+/* ---------------- Fast Spoken Prompt Translation for Live KO <-> EN Switching ---------------- */
+app.post('/api/translate-line', async (req, res) => {
+  try {
+    const keys = getKeys(req);
+    const { text = '', targetLocale = 'en' } = req.body || {};
+    const clean = String(text || '').trim();
+    if (!clean) return res.json({ text: '' });
+    const sys =
+      targetLocale === 'en'
+        ? 'Translate this short memory-guide spoken prompt into warm, understated, natural spoken English. Return ONLY the translated spoken text with no quotes or explanation.'
+        : 'Translate this short memory-guide spoken prompt into warm, understated, natural spoken Korean (존댓말 해요체). Return ONLY the translated spoken text with no quotes or explanation.';
+
+    let out = '';
+    if (keys.openai) {
+      const r = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${keys.openai}`,
+        },
+        body: JSON.stringify({
+          model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+          temperature: 0.35,
+          messages: [
+            { role: 'system', content: sys },
+            { role: 'user', content: clean },
+          ],
+        }),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        out = String(j?.choices?.[0]?.message?.content || '').trim();
+      }
+    } else if (keys.gemini) {
+      out = await callGemini({
+        apiKey: keys.gemini,
+        model: 'gemini-2.5-flash',
+        systemInstruction: sys,
+        parts: [{ text: clean }],
+      });
+    }
+    res.json({ text: out.replace(/^["']|["']$/g, '').trim() || clean });
+  } catch (err) {
+    console.warn('[/api/translate-line]', err.message);
+    res.json({ text: String(req.body?.text || '') });
   }
 });
 

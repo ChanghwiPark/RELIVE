@@ -80,6 +80,16 @@ class SoundscapeEngine {
   private previewChannel: ActiveChannel | null = null;
   private roomChannel: { stop: () => void; gain: GainNode } | null = null;
   private workspaceBed: { stop: () => void; gain: GainNode; baseGain: number } | null = null;
+  private journeyScore: {
+    gain: GainNode;
+    filter: BiquadFilterNode;
+    oscs: OscillatorNode[];
+    baseGain: number;
+    mood: 'intro' | 'pain' | 'good';
+    noteTimer: number | null;
+    stopped: boolean;
+    stop: () => void;
+  } | null = null;
   private pointTimers: number[] = [];
   private elevenLabsQuotaExhausted = false;
 
@@ -850,27 +860,32 @@ class SoundscapeEngine {
     const soundCues = orb.cues.filter((c) => c.category === 'sound' || c.soundKey || inferSoundKeyFromText(c.label));
     const mainCues = soundCues.filter((c) => c.spatial?.role !== 'point');
     const pointCues = soundCues.filter((c) => c.spatial?.role === 'point');
+    const hasExplicitSounds = soundCues.length > 0 || Boolean(orb.audio && orb.audio.confirmed !== false);
 
-    // If user didn't name any sound, use a subtle room air layer only (Principle 2: never invent sounds)
-    const effectiveMain =
-      mainCues.length > 0
-        ? mainCues
-        : [
-            {
-              id: `${orb.id}_quiet`,
-              category: 'sound' as const,
-              label: '조용한 공기',
-              soundKey: 'room',
-              spatial: { direction: 'around' as const, distance: 'mid' as const, volume: 0.32, role: 'main' as const },
-              source: 'user' as const,
-            },
-          ];
-
+    // Ensure the continuous emotional Stage 3 film-score BGM is ALWAYS present and morphs to this scene's mood!
     const fadeSec = options?.fadeSec ?? 2.6;
+    if (!options?.isJCutPreEntry) {
+      if (!this.journeyScore) {
+        await this.startJourneyScore(orb.valence === 'pain' ? 'pain' : 'good', fadeSec);
+      }
+      this.morphJourneyScore(orb.valence === 'pain' ? 'pain' : 'good', {
+        boostForQuietScene: !hasExplicitSounds,
+        fadeSec,
+      });
+    }
 
-    // 1. Fade out previous channels EXCEPT any shared common-sense bridge channel!
+    // Layer explicit user-mentioned sounds cleanly on top of the zero-noise musical score
+    const effectiveMain = mainCues;
+
+    // 1. Fade out previous channels EXCEPT any shared common-sense bridge channel OR pre-entered channels for THIS orb!
     if (!options?.isJCutPreEntry) {
       for (const [key, ch] of this.activeChannels.entries()) {
+        if (key.startsWith(`${orb.id}_`)) {
+          // Already pre-entered via J-cut for this orb -> unmuffle & swell cleanly
+          this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec);
+          this.rampGain(ch.gain, Math.min(1.6, ch.targetGain * 2.1), fadeSec);
+          continue;
+        }
         if (options?.bridgeKey && ch.bridgeKey === options.bridgeKey) {
           // Keep bridge alive! Smoothly morph its warmth & volume to the new memory
           const matchingCue = effectiveMain.find(
@@ -900,8 +915,10 @@ class SoundscapeEngine {
     for (const cue of effectiveMain) {
       const soundKey = cue.soundKey || inferSoundKeyFromText(cue.label) || 'room';
       const bridgeKey = cue.bridgeTag || soundKey;
+      const chanId = `${orb.id}_${cue.id}`;
 
-      // Already kept alive via common sensory bridge?
+      // Already pre-entered or kept alive via common sensory bridge?
+      if (this.activeChannels.has(chanId)) continue;
       const existingBridge = Array.from(this.activeChannels.values()).find((c) => c.bridgeKey === bridgeKey);
       if (existingBridge) continue;
 
@@ -919,7 +936,6 @@ class SoundscapeEngine {
             volume: baseSpatial.volume * (orb.valence === 'pain' ? 0.6 : 0.9),
           };
 
-      const chanId = `${orb.id}_${cue.id}`;
       const ch = await this.startChannel(chanId, soundKey, cue.label, spatial, config, {
         fadeInSec: options?.isJCutPreEntry ? config.soundscape.jCutOverlapSec : fadeSec,
         startMuffled: Boolean(options?.isJCutPreEntry || orb.valence === 'pain'),
@@ -991,11 +1007,21 @@ class SoundscapeEngine {
     for (const ch of this.activeChannels.values()) {
       this.rampGain(ch.gain, Math.max(0.01, ch.targetGain * factor), fadeSec);
     }
+    if (this.journeyScore) {
+      this.rampGain(
+        this.journeyScore.gain,
+        Math.max(0.03, this.journeyScore.baseGain * Math.max(0.32, factor)),
+        fadeSec
+      );
+    }
   }
 
   restoreAll(fadeSec = 1.6) {
     for (const ch of this.activeChannels.values()) {
       this.rampGain(ch.gain, ch.targetGain, fadeSec);
+    }
+    if (this.journeyScore) {
+      this.rampGain(this.journeyScore.gain, this.journeyScore.baseGain, fadeSec);
     }
   }
 
@@ -1011,6 +1037,10 @@ class SoundscapeEngine {
       this.activeChannels.delete(key);
       await new Promise((r) => setTimeout(r, stepSec * 800));
       window.setTimeout(() => ch.stop(), 400);
+    }
+    if (this.journeyScore) {
+      this.stopJourneyScore(stepSec * 1.15);
+      await new Promise((r) => setTimeout(r, stepSec * 900));
     }
   }
 
@@ -1184,12 +1214,206 @@ class SoundscapeEngine {
   }
 
   /**
+   * Stage 3 Continuous Emotional Film-Score BGM (zero-noise felt-pad + sparse delicate felt-piano notes).
+   * Guarantees Stage 3 is NEVER stark silence—even during intro or on memories with no explicit sound cues!
+   */
+  async startJourneyScore(mood: 'intro' | 'pain' | 'good' = 'intro', fadeSec = 2.6) {
+    if (this.journeyScore && !this.journeyScore.stopped) {
+      this.morphJourneyScore(mood, { fadeSec });
+      return;
+    }
+    await this.init(false);
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const scoreGain = ctx.createGain();
+    scoreGain.gain.value = 0.0001;
+    scoreGain.connect(this.masterGain!);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = mood === 'good' ? 760 : mood === 'pain' ? 460 : 540;
+    lp.Q.value = 0.55;
+    lp.connect(scoreGain);
+
+    const VOICINGS: Record<'intro' | 'pain' | 'good', number[]> = {
+      intro: [73.42, 110.0, 164.81, 220.0, 293.66], // Dsus2 calm open veil
+      pain: [61.74, 123.47, 185.0, 220.0, 277.18], // Bm9 tender introspective
+      good: [73.42, 146.83, 185.0, 220.0, 329.63], // Dmaj9 warm glowing golden
+    };
+
+    const voiceGains = [0.22, 0.24, 0.17, 0.14, 0.09];
+    const detunes = [-2.5, 2.0, -3.0, 2.5, -1.5];
+    const lfoRates = [0.045, 0.062, 0.078, 0.053, 0.039];
+    const oscs: OscillatorNode[] = [];
+    const stops: (() => void)[] = [];
+
+    VOICINGS[mood].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const og = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      osc.detune.value = detunes[i];
+      og.gain.value = voiceGains[i];
+
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.value = lfoRates[i];
+      lfoGain.gain.value = voiceGains[i] * 0.3;
+      lfo.connect(lfoGain);
+      lfoGain.connect(og.gain);
+      lfo.start();
+
+      osc.connect(og);
+      og.connect(lp);
+      osc.start();
+      oscs.push(osc);
+      stops.push(() => {
+        try {
+          osc.stop();
+          lfo.stop();
+          osc.disconnect();
+          lfo.disconnect();
+          lfoGain.disconnect();
+          og.disconnect();
+        } catch {}
+      });
+    });
+
+    const baseGain = mood === 'good' ? 0.24 : 0.18;
+    const scoreObj = {
+      gain: scoreGain,
+      filter: lp,
+      oscs,
+      baseGain,
+      mood,
+      noteTimer: null as number | null,
+      stopped: false,
+      stop: () => {
+        scoreObj.stopped = true;
+        if (scoreObj.noteTimer !== null) {
+          clearTimeout(scoreObj.noteTimer);
+          scoreObj.noteTimer = null;
+        }
+        stops.forEach((fn) => fn());
+        try {
+          lp.disconnect();
+          scoreGain.disconnect();
+        } catch {}
+      },
+    };
+
+    // Delicate felt-piano notes blooming softly over the pad
+    const MELODY_POOL: Record<'intro' | 'pain' | 'good', number[]> = {
+      intro: [293.66, 329.63, 440.0, 587.33], // D4, E4, A4, D5
+      pain: [246.94, 277.18, 293.66, 369.99, 440.0], // B3, C#4, D4, F#4, A4
+      good: [293.66, 369.99, 440.0, 493.88, 554.37, 587.33, 659.25], // Dmaj9 luminous cloud
+    };
+
+    let noteStep = 0;
+    const playSoftFeltNote = () => {
+      if (scoreObj.stopped || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const pool = MELODY_POOL[scoreObj.mood];
+      const freq = pool[(noteStep + Math.floor(Math.random() * 2)) % pool.length];
+      noteStep++;
+
+      const o1 = this.ctx.createOscillator();
+      const o2 = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const g2 = this.ctx.createGain();
+      o1.type = 'sine';
+      o2.type = 'triangle';
+      o1.frequency.value = freq;
+      o2.frequency.value = freq * 2;
+      g2.gain.value = 0.08;
+
+      const peak = scoreObj.mood === 'good' ? 0.14 : scoreObj.mood === 'pain' ? 0.095 : 0.1;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.09);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 3.8);
+
+      o1.connect(g);
+      o2.connect(g2);
+      g2.connect(g);
+      g.connect(lp);
+
+      o1.start(now);
+      o2.start(now);
+      o1.stop(now + 3.95);
+      o2.stop(now + 3.95);
+
+      const nextMs = scoreObj.mood === 'good' ? 2500 + Math.random() * 1900 : 3800 + Math.random() * 2400;
+      scoreObj.noteTimer = window.setTimeout(playSoftFeltNote, nextMs);
+    };
+    scoreObj.noteTimer = window.setTimeout(playSoftFeltNote, 1100);
+
+    this.journeyScore = scoreObj;
+    this.rampGain(scoreGain, baseGain, fadeSec);
+  }
+
+  morphJourneyScore(
+    mood: 'intro' | 'pain' | 'good',
+    options?: { boostForQuietScene?: boolean; fadeSec?: number }
+  ) {
+    const score = this.journeyScore;
+    if (!score || score.stopped || !this.ctx) return;
+
+    const VOICINGS: Record<'intro' | 'pain' | 'good', number[]> = {
+      intro: [73.42, 110.0, 164.81, 220.0, 293.66],
+      pain: [61.74, 123.47, 185.0, 220.0, 277.18],
+      good: [73.42, 146.83, 185.0, 220.0, 329.63],
+    };
+
+    score.mood = mood;
+    const now = this.ctx.currentTime;
+    const fadeSec = options?.fadeSec ?? 2.8;
+    const targetFreqs = VOICINGS[mood];
+    score.oscs.forEach((osc, i) => {
+      if (targetFreqs[i]) {
+        osc.frequency.setTargetAtTime(targetFreqs[i], now, Math.max(0.8, fadeSec * 0.45));
+      }
+    });
+
+    const targetFilterHz = mood === 'good' ? 780 : mood === 'pain' ? 460 : 540;
+    this.rampFilter(score.filter, targetFilterHz, fadeSec);
+
+    const rawGain = mood === 'good' ? 0.24 : 0.18;
+    const finalGain = options?.boostForQuietScene ? rawGain * 1.24 : rawGain;
+    score.baseGain = finalGain;
+    this.rampGain(score.gain, finalGain, fadeSec);
+  }
+
+  duckJourneyScore(ducked: boolean) {
+    if (!this.journeyScore || this.journeyScore.stopped) return;
+    const target = ducked ? this.journeyScore.baseGain * 0.62 : this.journeyScore.baseGain;
+    this.rampGain(this.journeyScore.gain, target, ducked ? 0.6 : 1.8);
+  }
+
+  stopJourneyScore(fadeSec = 2.0) {
+    if (!this.journeyScore) return;
+    const score = this.journeyScore;
+    this.journeyScore = null;
+    score.stopped = true;
+    if (score.noteTimer !== null) {
+      clearTimeout(score.noteTimer);
+      score.noteTimer = null;
+    }
+    this.rampGain(score.gain, 0.0001, fadeSec);
+    window.setTimeout(() => score.stop(), fadeSec * 1000 + 180);
+  }
+
+  /**
    * Safety "그만하기": smooth 1.5s fade-out of every active sound.
    */
   async fadeOutAllAndStop(fadeSec = 1.5) {
     this.clearPointTimers();
     this.stopPreview();
     this.stopWorkspaceBed(fadeSec);
+    this.stopJourneyScore(fadeSec);
     for (const [key, ch] of this.activeChannels.entries()) {
       this.rampGain(ch.gain, 0.0001, fadeSec);
       this.activeChannels.delete(key);

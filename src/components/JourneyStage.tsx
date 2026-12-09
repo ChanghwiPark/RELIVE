@@ -318,6 +318,8 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
     const run = async () => {
       await soundscapeEngine.init(false);
+      // Start the continuous emotional film-score BGM immediately so Stage 3 NEVER opens in stark silence!
+      await soundscapeEngine.startJourneyScore('intro', 2.4);
 
       // 1. Intro: "천천히 눈을 감아 주세요" while crafting the cohesive storyline script in the background
       const storylinePromise =
@@ -328,7 +330,9 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       setPhase('intro');
       setCaption(t.journey.closeEyesGuide);
       hapticEngine.trigger('slow-breath', config);
+      soundscapeEngine.duckJourneyScore(true);
       await narrationEngine.speak(t.journey.closeEyesGuide, config, locale);
+      soundscapeEngine.duckJourneyScore(false);
       if (!(await waitWhilePaused(2200))) return;
       setCaption('');
 
@@ -367,10 +371,11 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
           });
         setCaption(sceneNarration);
 
-        // Open pre-entered channels & smoothly swell ambient soundscape concurrently beneath the scene voice narration
+        // Open pre-entered channels & smoothly swell ambient soundscape + emotional score concurrently beneath voice narration
         if (prevOrb && !incomingBridge) {
           soundscapeEngine.openPreEnteredChannels(orb);
         }
+        soundscapeEngine.duckJourneyScore(true);
         await Promise.all([
           soundscapeEngine.transitionToOrb(orb, config, {
             bridgeKey: incomingBridge?.bridgeKey,
@@ -378,6 +383,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
           }),
           narrationEngine.speak(sceneNarration, config, locale),
         ]);
+        soundscapeEngine.duckJourneyScore(false);
 
         if (atmo.hapticFlavor !== 'none') {
           hapticEngine.trigger(atmo.hapticFlavor, config);

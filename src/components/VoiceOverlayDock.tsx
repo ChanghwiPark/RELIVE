@@ -6,14 +6,13 @@ import {
   Image as ImageIcon,
   Volume2,
   VolumeX,
-  Check,
   CassetteTape,
   Keyboard,
   History,
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { ChatMessage, MemoryOrb, SoundSpatial, UploadedAudio } from '../types/memory';
+import type { ChatMessage, MemoryOrb, SoundSpatial } from '../types/memory';
 import { buildApiHeaders, type ModalityConfig } from '../modalities/config';
 import { soundscapeEngine } from '../modalities/soundscape';
 import { narrationEngine } from '../modalities/narration';
@@ -39,7 +38,6 @@ interface VoiceOverlayDockProps {
   onUploadPhoto: (file: File) => Promise<void>;
   onUploadAudio: (file: File) => Promise<void>;
   onUpdateCueSpatial: (orbId: string, cueId: string, patch: Partial<SoundSpatial>) => void;
-  onConfirmRecordingTrim: (orbId: string, startSec: number, endSec: number) => void;
 }
 
 const STAGGER_PADS = [0, 42, 14, 62, 24, 48];
@@ -78,7 +76,6 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   onUploadPhoto,
   onUploadAudio,
   onUpdateCueSpatial,
-  onConfirmRecordingTrim,
 }) => {
   const { t, locale } = useI18n();
   const [liveMode, setLiveMode] = useState(true);
@@ -94,9 +91,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const lastKeystrokeAtRef = useRef<number>(0);
   const [talkOverlayVisible, setTalkOverlayVisible] = useState(true);
   const [userDismissedOverlay, setUserDismissedOverlay] = useState(false);
-  const [dismissedCardId, setDismissedCardId] = useState<string | null>(null);
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
-  const [trimRanges, setTrimRanges] = useState<Record<string, { start: number; end: number }>>({});
 
   const recognitionRef = useRef<unknown>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -117,16 +112,17 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const hideOverlayTimerRef = useRef<number | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
-  const activeTrimStopRef = useRef<(() => void) | null>(null);
 
   const onSendMessageRef = useRef(onSendMessage);
   const onSelectRelationshipRef = useRef(onSelectRelationship);
   const onInterruptAiRef = useRef(onInterruptAi);
   const relationshipSetRef = useRef(relationshipSet);
+  const localeRef = useRef(locale);
   onSendMessageRef.current = onSendMessage;
   onSelectRelationshipRef.current = onSelectRelationship;
   onInterruptAiRef.current = onInterruptAi;
   relationshipSetRef.current = relationshipSet;
+  localeRef.current = locale;
 
   useEffect(() => {
     onTranscribingChange?.(transcribing);
@@ -135,10 +131,6 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const latestAiMessage = [...messages].reverse().find((m) => m.role === 'ai') || null;
   const activeOverlayText = streamingAiText || latestAiMessage?.text || '';
   const activeOverlayKey = streamingAiText ? 'streaming_ai' : latestAiMessage?.id || 'none';
-  const activeTrimCard =
-    latestAiMessage?.recordingConfirm && focusedOrb?.audio && dismissedCardId !== latestAiMessage.id
-      ? latestAiMessage
-      : null;
 
   const prevAiMsgIdRef = useRef<string | null>(latestAiMessage?.id || null);
   const wasStreamingRef = useRef<boolean>(false);
@@ -216,10 +208,23 @@ useEffect(() => {
     cancelVad();
     stopListening(false);
     soundscapeEngine.stopPreview();
-    activeTrimStopRef.current?.();
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
 }, []);
+
+  // When locale toggles (KO <-> EN) while mic listening is active, restart SpeechRecognition with the new lang!
+  useEffect(() => {
+    if (listeningRef.current && !realtimeActive) {
+      stopListening(false);
+      const timer = window.setTimeout(() => {
+        if (liveMode && !isAiSpeaking && !isThinking && !isTransitioning && !previewingSoundLabel) {
+          startListening(false);
+        }
+      }, 180);
+      return () => clearTimeout(timer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locale]);
 
   // When Option 2 (OpenAI Realtime WebRTC) is active, shut down local MediaRecorder/VAD so WebRTC Server VAD owns the mic
   useEffect(() => {
@@ -420,7 +425,7 @@ const transcribeBlobWithWhisper = async (blob: Blob, isFinalSubmit = true) => {
     const res = await fetch('/api/stt', {
       method: 'POST',
       headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ dataUrl, mimeType: blob.type || 'audio/webm', lang: locale }),
+      body: JSON.stringify({ dataUrl, mimeType: blob.type || 'audio/webm', lang: localeRef.current }),
     });
     if (!res.ok) throw new Error(`STT HTTP ${res.status}`);
     const data = await res.json();
@@ -620,7 +625,7 @@ const startListening = async (fromBargeIn = false) => {
   if (SpeechRec) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const rec: any = new SpeechRec();
-    rec.lang = locale === 'ko' ? 'ko-KR' : 'en-US';
+    rec.lang = localeRef.current === 'ko' ? 'ko-KR' : 'en-US';
     rec.continuous = true;
     rec.interimResults = true;
 
@@ -752,16 +757,6 @@ const handlePreviewToggle = async (
   }, 4600);
 };
 
-const handlePreviewRecording = async (audio: UploadedAudio, startSec: number, endSec: number) => {
-  activeTrimStopRef.current?.();
-  activeTrimStopRef.current = await soundscapeEngine.playTrimmedRecording(
-    { ...audio, trimStartSec: startSec, trimEndSec: endSec },
-    0.8,
-    undefined,
-    config.soundscape.spatialEnabled
-  );
-};
-
 const effectiveUserTalking = realtimeActive ? realtimeUserTalking : userTalking;
 const liveTranscriptDisplay = realtimeActive ? realtimeUserTranscript : interimText;
 
@@ -821,98 +816,6 @@ return (
         </div>
       )}
     </div>
-
-    {/* 2. Ephemeral Floating Recording Trim Card ("이 소리 맞아?") */}
-    {activeTrimCard?.recordingConfirm && focusedOrb?.audio && (
-      <div
-        className="glass-panel fade-in-blur"
-        style={{
-          position: 'fixed',
-          left: 0,
-          right: 0,
-          margin: '0 auto',
-          bottom: '150px',
-          zIndex: 42,
-          borderRadius: '2px',
-          padding: '16px 20px',
-          width: 'min(480px, 90vw)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '10px',
-        }}
-      >
-        <div style={{ fontSize: '12.5px', fontWeight: 500 }}>
-          {t.workspace.recordingFoundTitle}: {activeTrimCard.recordingConfirm.description}
-        </div>
-        {(() => {
-          const range = trimRanges[activeTrimCard.id] || {
-            start: activeTrimCard.recordingConfirm!.startSec,
-            end: activeTrimCard.recordingConfirm!.endSec,
-          };
-          const dur = Math.max(1, focusedOrb.audio!.durationSec);
-          return (
-            <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '11.5px' }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span>Start: {range.start.toFixed(1)}s</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0.5, range.end - 0.5)}
-                    step={0.1}
-                    value={range.start}
-                    onChange={(e) =>
-                      setTrimRanges((prev) => ({
-                        ...prev,
-                        [activeTrimCard.id]: { ...range, start: Number(e.target.value) },
-                      }))
-                    }
-                  />
-                </label>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span>End: {range.end.toFixed(1)}s</span>
-                  <input
-                    type="range"
-                    min={Math.min(dur, range.start + 0.5)}
-                    max={dur}
-                    step={0.1}
-                    value={range.end}
-                    onChange={(e) =>
-                      setTrimRanges((prev) => ({
-                        ...prev,
-                        [activeTrimCard.id]: { ...range, end: Number(e.target.value) },
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="glass-pill subtle"
-                  onClick={() => handlePreviewRecording(focusedOrb.audio!, range.start, range.end)}
-                >
-                  <Volume2 size={12} />
-                  {t.workspace.recordingPreviewBtn}
-                </button>
-                <button
-                  type="button"
-                  className="glass-pill primary"
-                  style={{ padding: '6px 14px', fontSize: '12px' }}
-                  onClick={() => {
-                    onConfirmRecordingTrim(activeTrimCard.recordingConfirm!.orbId, range.start, range.end);
-                    setDismissedCardId(activeTrimCard.id);
-                  }}
-                >
-                  <Check size={12} />
-                  {t.workspace.recordingConfirmBtn}
-                </button>
-              </div>
-            </>
-          );
-        })()}
-      </div>
-    )}
 
     {/* 4. Direction 1: Full-Width Bottom Light Horizon (Glow Edge + Living Ripple on Waiting) */}
     {(() => {

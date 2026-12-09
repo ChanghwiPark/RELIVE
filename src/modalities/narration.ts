@@ -155,6 +155,24 @@ class NarrationEngine {
     });
   }
 
+  private pickBrowserVoice(lang: 'ko' | 'en'): SpeechSynthesisVoice | null {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    const prefix = lang === 'en' ? 'en' : 'ko';
+    const matching = voices.filter((v) => (v.lang || '').toLowerCase().startsWith(prefix));
+    if (!matching.length) return null;
+    const preferredNames =
+      lang === 'en'
+        ? ['samantha', 'karen', 'ava', 'allison', 'google us english', 'daniel', 'moira']
+        : ['yuna', 'sora', 'google 한국의'];
+    for (const pref of preferredNames) {
+      const hit = matching.find((v) => v.name.toLowerCase().includes(pref));
+      if (hit) return hit;
+    }
+    return matching.find((v) => (lang === 'en' ? /en[-_]us/i.test(v.lang) : /ko[-_]kr/i.test(v.lang))) || matching[0];
+  }
+
   private speakBrowser(text: string, rate: number, volume: number, lang: 'ko' | 'en'): Promise<void> {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
       return this.waitReadingTime(text);
@@ -162,6 +180,8 @@ class NarrationEngine {
     return new Promise((resolve) => {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = lang === 'ko' ? 'ko-KR' : 'en-US';
+      const chosenVoice = this.pickBrowserVoice(lang);
+      if (chosenVoice) utter.voice = chosenVoice;
       utter.rate = rate;
       utter.volume = volume;
 

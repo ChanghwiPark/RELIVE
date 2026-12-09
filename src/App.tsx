@@ -9,7 +9,7 @@ import type {
   SensoryCue,
   SoundSpatial,
 } from './types/memory';
-import { loadModalityConfig, saveModalityConfig, type ModalityConfig } from './modalities/config';
+import { buildApiHeaders, loadModalityConfig, saveModalityConfig, type ModalityConfig } from './modalities/config';
 import { soundscapeEngine } from './modalities/soundscape';
 import { inferSoundKeyFromText } from './modalities/sensoryTranslation';
 import { narrationEngine } from './modalities/narration';
@@ -89,6 +89,40 @@ async function decodeAudioDuration(dataUrl: string): Promise<number> {
   } catch {
     return 10;
   }
+}
+
+async function localizeSpokenPrompt(
+  text: string,
+  targetLocale: 'ko' | 'en'
+): Promise<string> {
+  const clean = text.trim();
+  if (!clean) return '';
+
+  // Instant 0ms swap for known standard workspace greetings
+  const KO_OPEN = '천천히 숨을 고르고 시작해 볼게요. 어떤 사람과의 기억을 떠올려 보고 싶으신가요?';
+  const EN_OPEN = 'Take a slow breath as we begin. Who is the person whose memories you’d like to revisit?';
+  const KO_REL = '그 사람과의 시간을 천천히 떠올려 볼게요. 그 사람을 떠올리면 어떤 장면이 떠오르나요?';
+  const EN_REL = 'Let’s gently trace back your time together. When you think of them, what scene comes to mind?';
+
+  if (clean === KO_OPEN || clean === EN_OPEN) return targetLocale === 'en' ? EN_OPEN : KO_OPEN;
+  if (clean === KO_REL || clean === EN_REL) return targetLocale === 'en' ? EN_REL : KO_REL;
+
+  const hasKorean = /[가-힣]/.test(clean);
+  if (targetLocale === 'en' && !hasKorean) return clean;
+  if (targetLocale === 'ko' && hasKorean) return clean;
+
+  try {
+    const res = await fetch('/api/translate-line', {
+      method: 'POST',
+      headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ text: clean, targetLocale }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.text) return String(data.text).trim();
+    }
+  } catch {}
+  return clean;
 }
 
 const ReliveAppInner: React.FC = () => {
@@ -243,6 +277,59 @@ const ReliveAppInner: React.FC = () => {
     },
     [config, locale]
   );
+
+  const prevLocaleRef = useRef<'ko' | 'en'>(locale);
+
+  // Immediately switch voice & active workspace prompt when the user toggles KO <-> EN
+  useEffect(() => {
+    if (prevLocaleRef.current === locale) return;
+    prevLocaleRef.current = locale;
+
+    // Stop any speech currently playing in the previous language
+    narrationEngine.stop();
+    setIsAiSpeaking(false);
+
+    if (screen !== 'workspace') return;
+    const sess = currentSessionRef.current;
+    if (!sess) return;
+
+    const lastAiIdx = [...sess.messages].map((m) => m.role).lastIndexOf('ai');
+    if (lastAiIdx < 0) return;
+    const lastAi = sess.messages[lastAiIdx];
+    const hasKorean = /[가-힣]/.test(lastAi.text);
+    const needsSwitch = (locale === 'en' && hasKorean) || (locale === 'ko' && !hasKorean);
+    if (!needsSwitch) return;
+
+    let cancelled = false;
+    (async () => {
+      const translated = await localizeSpokenPrompt(lastAi.text, locale);
+      if (cancelled || !translated) return;
+      const latestSess = currentSessionRef.current;
+      if (!latestSess || latestSess.id !== sess.id) return;
+
+      const updatedMsgs = latestSess.messages.map((m) =>
+        m.id === lastAi.id ? { ...m, text: translated } : m
+      );
+      const updatedTitle =
+        latestSess.title === '새로운 기억 지도' && locale === 'en'
+          ? 'New Memory Map'
+          : latestSess.title === 'New Memory Map' && locale === 'ko'
+            ? '새로운 기억 지도'
+            : latestSess.title;
+      const updatedSess = { ...latestSess, title: updatedTitle, messages: updatedMsgs };
+      currentSessionRef.current = updatedSess;
+      setCurrentSession(updatedSess);
+      if (updatedSess.relationshipLabel) {
+        persistCurrentSession(updatedSess).catch(() => {});
+      }
+      await speakAi(translated);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locale, screen]);
 
   // Immediately stop AI speech, TTS queue, Realtime WebRTC, & sound preview on barge-in.
   // NOTE: Keep any in-flight SSE metadata stream alive quietly in background so newMemory/cues are NEVER lost!
@@ -994,10 +1081,23 @@ const ReliveAppInner: React.FC = () => {
         return;
       }
 
-      // If a sound preview will follow right after TTS, set previewingSoundLabel BEFORE ending TTS
-      // so the mic listener & barge-in monitor never cut in during the transition gap!
+      // If a sound preview or user-requested recording playback will follow right after TTS,
+      // set previewingSoundLabel BEFORE ending TTS so the mic listener never cuts in during the gap!
+      const activeAudioOrb =
+        nextOrbs.find((o) => o.id === targetOrbId && o.audio) ||
+        [...nextOrbs].reverse().find((o) => o.audio) ||
+        null;
+      const wantsRecordingReplay =
+        Boolean(activeAudioOrb?.audio) &&
+        /(녹음|목소리|클립).*(들려|들어볼|들어봐|재생|틀어)|다시\s*들려|잠깐\s*들어|들어\s*볼|play.*recording|hear.*recording/i.test(
+          text
+        );
       if (soundPreview && !aiInterruptedRef.current) {
         setPreviewingSoundLabel(soundPreview.label);
+      } else if (wantsRecordingReplay && activeAudioOrb?.audio && !aiInterruptedRef.current) {
+        setPreviewingSoundLabel(
+          activeAudioOrb.audio.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip')
+        );
       }
 
       if (activeSpeaker) {
@@ -1059,6 +1159,36 @@ const ReliveAppInner: React.FC = () => {
           );
           const startPreview = Date.now();
           while (Date.now() - startPreview < 3900 && !aiInterruptedRef.current) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+        } finally {
+          setPreviewingSoundLabel(null);
+        }
+      } else if (wantsRecordingReplay && activeAudioOrb?.audio && !aiInterruptedRef.current) {
+        const recAudio = activeAudioOrb.audio;
+        const recLabel = recAudio.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip');
+        setPreviewingSoundLabel(recLabel);
+        try {
+          if (recAudio.confirmed === false) {
+            const confirmedOrbs = nextOrbs.map((o) =>
+              o.id === activeAudioOrb.id && o.audio ? { ...o, audio: { ...o.audio, confirmed: true } } : o
+            );
+            const confirmedSession = { ...nextSession, orbs: confirmedOrbs };
+            currentSessionRef.current = confirmedSession;
+            setCurrentSession(confirmedSession);
+            persistCurrentSession(confirmedSession).catch(() => {});
+          }
+          recordingPreviewStopRef.current?.();
+          const clipLenMs = Math.min(7500, Math.max(2000, (recAudio.trimEndSec - recAudio.trimStartSec) * 1000));
+          const stopFn = await soundscapeEngine.playTrimmedRecording(
+            recAudio,
+            0.92,
+            undefined,
+            config.soundscape.spatialEnabled
+          );
+          recordingPreviewStopRef.current = stopFn;
+          const startPreview = Date.now();
+          while (Date.now() - startPreview < clipLenMs + 250 && !aiInterruptedRef.current) {
             await new Promise((r) => setTimeout(r, 120));
           }
         } finally {
@@ -1311,6 +1441,7 @@ const ReliveAppInner: React.FC = () => {
 
       const startSec = Math.max(0, Math.min(durationSec - 0.5, analysis.snippetStartSec));
       const endSec = Math.max(startSec + 0.5, Math.min(durationSec, analysis.snippetEndSec));
+      const shouldAutoPlayClip = analysis.autoPlayPreview !== false;
       const uploadedAudioObj = {
         id: audioId,
         name: file.name,
@@ -1321,7 +1452,7 @@ const ReliveAppInner: React.FC = () => {
         trimEndSec: endSec,
         aiSummary: analysis.aiSummary,
         snippetDescription: analysis.snippetDescription,
-        confirmed: false,
+        confirmed: shouldAutoPlayClip,
       };
 
       nextOrbs = nextOrbs.map((o) => {
@@ -1344,13 +1475,6 @@ const ReliveAppInner: React.FC = () => {
         text: analysis.reply,
         timestamp: Date.now(),
         orbId: targetId,
-        recordingConfirm: {
-          orbId: targetId,
-          audioId,
-          startSec,
-          endSec,
-          description: analysis.snippetDescription,
-        },
       };
 
       await persistCurrentSession({
@@ -1359,7 +1483,6 @@ const ReliveAppInner: React.FC = () => {
         messages: [...currentSession.messages, userAttachMsg, aiMsg],
       });
 
-      const shouldAutoPlayClip = analysis.autoPlayPreview !== false;
       const previewLabel = analysis.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip');
       if (shouldAutoPlayClip) {
         setPreviewingSoundLabel(previewLabel);
@@ -1369,7 +1492,7 @@ const ReliveAppInner: React.FC = () => {
 
       // Automatically play ambient/music recording clips right after AI speaks.
       // If the recording is primarily another person's voice (autoPlayPreview === false),
-      // avoid startling the user—let them press Preview in the card at their own pace!
+      // avoid startling the user—play only if they ask in conversation!
       if (shouldAutoPlayClip && !aiInterruptedRef.current) {
         recordingPreviewStopRef.current?.();
         const clipLenMs = Math.min(7500, Math.max(2000, (endSec - startSec) * 1000));
@@ -1389,31 +1512,6 @@ const ReliveAppInner: React.FC = () => {
     } finally {
       setIsThinking(false);
     }
-  };
-
-  const handleConfirmRecordingTrim = async (orbId: string, startSec: number, endSec: number) => {
-    if (!currentSession) return;
-    const nextOrbs = currentSession.orbs.map((o) => {
-      if (o.id !== orbId || !o.audio) return o;
-      return {
-        ...o,
-        audio: { ...o.audio, trimStartSec: startSec, trimEndSec: endSec, confirmed: true },
-      };
-    });
-    const confirmMsg: ChatMessage = {
-      id: uid('msg'),
-      role: 'system',
-      text:
-        locale === 'ko'
-          ? `녹음의 ${startSec.toFixed(1)}초 ~ ${endSec.toFixed(1)}초 구간을 기억에 담아두었어요.`
-          : `Saved the ${startSec.toFixed(1)}s–${endSec.toFixed(1)}s clip into this memory.`,
-      timestamp: Date.now(),
-    };
-    await persistCurrentSession({
-      ...currentSession,
-      orbs: nextOrbs,
-      messages: [...currentSession.messages, confirmMsg],
-    });
   };
 
   // Experimental: generate abstract mood image for orb without photo
@@ -1704,7 +1802,6 @@ const ReliveAppInner: React.FC = () => {
             onUploadPhoto={handleUploadPhoto}
             onUploadAudio={handleUploadAudio}
             onUpdateCueSpatial={handleUpdateCueSpatial}
-            onConfirmRecordingTrim={handleConfirmRecordingTrim}
           />
         </div>
       )}
@@ -1741,14 +1838,23 @@ const ReliveAppInner: React.FC = () => {
       {screen === 'archive' && (
         <ArchiveScreen
           sessions={sessions}
-          onOpenForEdit={(s) => {
+          onOpenForEdit={async (s) => {
             soundscapeEngine.init(false).catch(() => {});
             setCurrentSession(s);
             setFocusedOrbId(s.orbs[0]?.id || null);
             setScreen('workspace');
             const lastAi = [...s.messages].reverse().find((m) => m.role === 'ai');
             if (lastAi?.text) {
-              speakAi(lastAi.text);
+              const spoken = await localizeSpokenPrompt(lastAi.text, locale);
+              if (spoken && spoken !== lastAi.text) {
+                const updatedSess = {
+                  ...s,
+                  messages: s.messages.map((m) => (m.id === lastAi.id ? { ...m, text: spoken } : m)),
+                };
+                currentSessionRef.current = updatedSess;
+                setCurrentSession(updatedSess);
+              }
+              speakAi(spoken || lastAi.text);
             }
           }}
           onOpenForJourney={(s) => handleStartJourney(s)}
