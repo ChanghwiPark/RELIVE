@@ -652,33 +652,6 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
         </button>
       </div>
 
-      {/* Subtle top-left status (barely noticeable if peeking) */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '26px',
-          left: '32px',
-          zIndex: 130,
-          fontSize: '12px',
-          color: phase === 'room-return' ? 'rgba(42,42,44,0.68)' : 'rgba(255,255,255,0.62)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '4px',
-        }}
-      >
-        <div>
-          {phase === 'room-return'
-            ? t.journey.phaseLabelRoom
-            : phase === 'silence'
-            ? t.journey.phaseLabelSilence
-            : activeOrb?.valence === 'pain'
-            ? t.journey.phaseLabelPain
-            : activeOrb
-            ? t.journey.phaseLabelGood
-            : t.stages.journey}
-        </div>
-      </div>
-
       {/* Center pure atmospheric light field & minimal poetic voice subtitle */}
       <div
         style={{

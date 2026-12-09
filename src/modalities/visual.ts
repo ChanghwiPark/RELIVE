@@ -117,6 +117,8 @@ export async function generateAbstractImageForOrb(
       body: JSON.stringify({
         provider: config.visual.abstractGenProvider,
         valence: orb.valence,
+        title: orb.title,
+        summary: orb.summary,
         cuesText: cuesText || orb.title,
       }),
     });

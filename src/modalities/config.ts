@@ -141,7 +141,7 @@ export const DEFAULT_MODALITY_CONFIG: ModalityConfig = {
     sceneGradientIntensity: 0.85,
     sceneGradientPreview: 'auto',
     abstractGenEnabled: false,
-    abstractGenProvider: 'procedural-canvas',
+    abstractGenProvider: 'openai',
   },
   haptic: {
     mode: 'subbass',

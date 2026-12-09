@@ -581,6 +581,9 @@ const ReliveAppInner: React.FC = () => {
               setFocusedOrbId(newOrb.id);
               setCurrentSession(updated);
               if (updated.relationshipLabel) persistCurrentSession(updated).catch(() => {});
+              if (config.visual.abstractGenEnabled && !newOrb.photo && !newOrb.abstractImageUrl) {
+                void handleGenerateAbstract(newOrb);
+              }
               return { ok: true, orbId: newOrb.id, title: newOrb.title };
             }
 
@@ -1117,6 +1120,14 @@ const ReliveAppInner: React.FC = () => {
         persistCurrentSession(nextSession).catch(() => {});
       }
 
+      // Experimental (Modality Lab toggle): auto-generate a soft-focus people-free trigger image in background
+      if (config.visual.abstractGenEnabled && result.newMemory && targetOrbId) {
+        const createdOrb = nextOrbs.find((o) => o.id === targetOrbId);
+        if (createdOrb && !createdOrb.photo && !createdOrb.abstractImageUrl) {
+          void handleGenerateAbstract(createdOrb);
+        }
+      }
+
       // If THIS turn was interrupted OR superseded by a newer user turn while streaming,
       // we already saved its memory/cues above — now exit silently without touching the new turn's UI or audio!
       if (isTurnAudioDead()) {
@@ -1606,19 +1617,25 @@ const ReliveAppInner: React.FC = () => {
     }
   };
 
-  // Experimental: generate abstract mood image for orb without photo
+  // Experimental: generate soft-focus scene-trigger image for orb without photo (safe against stale closures)
   const handleGenerateAbstract = async (orb: MemoryOrb) => {
-    if (!currentSession) return;
     setGeneratingAbstractForId(orb.id);
     try {
       const dataUrl = await generateAbstractImageForOrb(orb, config);
       if (!dataUrl) return;
-      const nextOrbs = currentSession.orbs.map((o) =>
-        o.id === orb.id ? { ...o, abstractImageUrl: dataUrl } : o
+      const latest = currentSessionRef.current;
+      if (!latest) return;
+      const nextOrbs = latest.orbs.map((o) =>
+        o.id === orb.id && !o.photo ? { ...o, abstractImageUrl: dataUrl } : o
       );
-      await persistCurrentSession({ ...currentSession, orbs: nextOrbs });
+      const updated = { ...latest, orbs: nextOrbs };
+      currentSessionRef.current = updated;
+      setCurrentSession(updated);
+      if (updated.relationshipLabel) {
+        await persistCurrentSession(updated);
+      }
     } finally {
-      setGeneratingAbstractForId(null);
+      setGeneratingAbstractForId((cur) => (cur === orb.id ? null : cur));
     }
   };
 

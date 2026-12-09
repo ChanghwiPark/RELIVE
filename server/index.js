@@ -1798,35 +1798,63 @@ app.post('/api/sfx', async (req, res) => {
   }
 });
 
-/* ---------------- Experimental Abstract Image Generation ---------------- */
+/* ---------------- Experimental Scene-Trigger Image Generation ---------------- */
 app.post('/api/image/abstract', async (req, res) => {
   try {
     const keys = getKeys(req);
-    const { provider = 'openai', valence = 'good', cuesText = '' } = req.body || {};
+    const { provider = 'openai', valence = 'good', title = '', summary = '', cuesText = '' } = req.body || {};
 
-    const abstractPrompt = `Purely abstract dreamy out-of-focus atmospheric light wash on 35mm film grain. Mood: ${valence === 'pain' ? 'cool misty twilight slate-blue fog, low contrast, quiet distance' : 'warm golden butter sunlight, soft sage and amber bokeh glow, gentle nostalgia'
-      }. Inspired faintly by: ${cuesText}. STRICT RULES: NO people, NO faces, NO hands, NO silhouettes, NO recognizable buildings or objects, NO text. Only soft out-of-focus color fields, light leaks, and gentle haze.`;
+    const sceneContext = [title, summary, cuesText].filter(Boolean).join(' — ');
+    const moodTone =
+      valence === 'pain'
+        ? 'cool muted twilight slate-blue and misty desaturated tones, low contrast, quiet emotional distance, melancholic stillness'
+        : 'warm golden amber sunlight, soft buttercream and nostalgic 35mm Kodak Portra film glow, tender warmth';
+
+    const triggerPrompt = `Impressionistic, dreamy, heavily out-of-focus 35mm slow-shutter film photograph serving as a gentle sensory memory trigger of this empty place/moment: "${sceneContext}".
+Visual aesthetic: ${moodTone}. Subtle horizontal slow-shutter motion blur, very shallow depth of field, atmospheric haze, soft light leaks, fine organic film grain, like a half-remembered quiet still frame from Eternal Sunshine of the Spotless Mind.
+STRICT SAFETY RULES (NEVER VIOLATE): COMPLETELY EMPTY OF HUMANS. ZERO people, ZERO faces, ZERO hands, ZERO figures, ZERO silhouettes, ZERO text, ZERO letters, ZERO sharp crisp details—only evocative blurred environmental textures, light, weather, and quiet objects/scenery.`;
 
     if (provider === 'openai' && keys.openai) {
-      const r = await fetch('https://api.openai.com/v1/images/generations', {
+      // Try fast gpt-image-1 first; gracefully fall back to dall-e-3 if org doesn't have gpt-image-1 enabled
+      let b64 = null;
+      const r1 = await fetch('https://api.openai.com/v1/images/generations', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${keys.openai}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: 'dall-e-3',
-          prompt: abstractPrompt,
+          model: 'gpt-image-1',
+          prompt: triggerPrompt,
           size: '1024x1024',
-          response_format: 'b64_json',
+          quality: 'low',
         }),
       });
-      if (!r.ok) {
-        const err = await r.text();
-        throw new Error(`OpenAI Image HTTP ${r.status}: ${err.slice(0, 200)}`);
+      if (r1.ok) {
+        const d1 = await r1.json();
+        b64 = d1?.data?.[0]?.b64_json || null;
       }
-      const data = await r.json();
-      const b64 = data?.data?.[0]?.b64_json;
+      if (!b64) {
+        const r2 = await fetch('https://api.openai.com/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${keys.openai}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'dall-e-3',
+            prompt: triggerPrompt,
+            size: '1024x1024',
+            response_format: 'b64_json',
+          }),
+        });
+        if (!r2.ok) {
+          const err = await r2.text();
+          throw new Error(`OpenAI Image HTTP ${r2.status}: ${err.slice(0, 200)}`);
+        }
+        const d2 = await r2.json();
+        b64 = d2?.data?.[0]?.b64_json || null;
+      }
       if (!b64) throw new Error('No image data returned');
       return res.json({ dataUrl: `data:image/png;base64,${b64}` });
     }
@@ -1840,7 +1868,7 @@ app.post('/api/image/abstract', async (req, res) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            instances: [{ prompt: abstractPrompt }],
+            instances: [{ prompt: triggerPrompt }],
             parameters: { sampleCount: 1, aspectRatio: '1:1' },
           }),
         }

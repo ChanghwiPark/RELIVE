@@ -98,6 +98,9 @@ class SoundscapeEngine {
     oscs: OscillatorNode[];
     baseGain: number;
     mood: 'intro' | 'pain' | 'good';
+    chordIndex: number;
+    isDucked: boolean;
+    chordTimer: number | null;
     noteTimer: number | null;
     stopped: boolean;
     stop: () => void;
@@ -907,13 +910,17 @@ class SoundscapeEngine {
     // Layer explicit user-mentioned sounds cleanly on top of the zero-noise musical score
     const effectiveMain = mainCues;
 
+    const duckMult = this.journeyScore?.isDucked ? 0.36 : 1;
+
     // 1. Fade out previous channels EXCEPT any shared common-sense bridge channel OR pre-entered channels for THIS orb!
     if (!options?.isJCutPreEntry) {
       for (const [key, ch] of this.activeChannels.entries()) {
         if (key.startsWith(`${orb.id}_`)) {
           // Already pre-entered via J-cut for this orb -> unmuffle & swell cleanly
+          const fullVol = Math.min(1.2, ch.targetGain * 2.1);
+          ch.targetGain = fullVol;
           this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec);
-          this.rampGain(ch.gain, Math.min(1.6, ch.targetGain * 2.1), fadeSec);
+          this.rampGain(ch.gain, fullVol * duckMult, fadeSec);
           continue;
         }
         if (options?.bridgeKey && ch.bridgeKey === options.bridgeKey) {
@@ -922,7 +929,8 @@ class SoundscapeEngine {
             (c) => (c.bridgeTag || c.soundKey || inferSoundKeyFromText(c.label)) === options.bridgeKey
           );
           const nextVol = (matchingCue?.spatial?.volume ?? 0.65) * (orb.valence === 'pain' ? 0.55 : 0.85);
-          this.rampGain(ch.gain, nextVol, fadeSec);
+          ch.targetGain = nextVol;
+          this.rampGain(ch.gain, nextVol * duckMult, fadeSec);
           this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec);
           if (matchingCue?.spatial && config.soundscape.spatialEnabled) {
             const [x, y, z] = spatialToCoords(matchingCue.spatial.direction, matchingCue.spatial.distance);
@@ -973,9 +981,12 @@ class SoundscapeEngine {
         warmthHz: atmo.filterWarmthHz,
       });
 
-      // Open up filter once full scene arrives
+      // Open up filter once full scene arrives (and keep gain gently ducked if narration is currently speaking)
       if (!options?.isJCutPreEntry) {
         this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec * 1.1);
+        if (this.journeyScore?.isDucked) {
+          this.rampGain(ch.gain, Math.max(0.0001, ch.targetGain * 0.36), Math.min(0.6, fadeSec));
+        }
       }
 
       this.activeChannels.set(chanId, ch);
@@ -1268,19 +1279,54 @@ class SoundscapeEngine {
     lp.Q.value = 0.55;
     lp.connect(scoreGain);
 
-    const VOICINGS: Record<'intro' | 'pain' | 'good', number[]> = {
-      intro: [73.42, 110.0, 164.81, 220.0, 293.66], // Dsus2 calm open veil
-      pain: [61.74, 123.47, 185.0, 220.0, 277.18], // Bm9 tender introspective
-      good: [73.42, 146.83, 185.0, 220.0, 329.63], // Dmaj9 warm glowing golden
+    // Evolving harmonic chord progressions per mood (ambient felt-piano film score, zero static repetition)
+    const PROGRESSIONS: Record<'intro' | 'pain' | 'good', { pad: number[]; melody: number[] }[]> = {
+      intro: [
+        { pad: [73.42, 110.0, 164.81, 220.0, 293.66], melody: [293.66, 329.63, 440.0, 587.33] }, // Dsus2
+        { pad: [69.3, 110.0, 164.81, 220.0, 277.18], melody: [277.18, 329.63, 440.0, 554.37] }, // Aadd9/C#
+        { pad: [61.74, 123.47, 164.81, 220.0, 293.66], melody: [246.94, 293.66, 369.99, 440.0] }, // Bm7
+        { pad: [98.0, 146.83, 185.0, 220.0, 293.66], melody: [293.66, 369.99, 440.0, 493.88] }, // Gmaj9
+      ],
+      pain: [
+        { pad: [61.74, 123.47, 185.0, 220.0, 277.18], melody: [246.94, 277.18, 369.99, 440.0] }, // Bm9
+        { pad: [61.74, 98.0, 146.83, 185.0, 246.94], melody: [246.94, 293.66, 369.99, 493.88] }, // Gmaj7/B
+        { pad: [82.41, 123.47, 164.81, 196.0, 293.66], melody: [246.94, 293.66, 329.63, 392.0] }, // Em9
+        { pad: [92.5, 138.59, 185.0, 220.0, 293.66], melody: [220.0, 277.18, 329.63, 369.99] }, // F#m7(11)
+      ],
+      good: [
+        { pad: [73.42, 146.83, 185.0, 220.0, 329.63], melody: [293.66, 369.99, 440.0, 554.37, 659.25] }, // Dmaj9
+        { pad: [98.0, 146.83, 185.0, 246.94, 329.63], melody: [293.66, 369.99, 493.88, 587.33, 659.25] }, // Gmaj9
+        { pad: [61.74, 123.47, 164.81, 220.0, 369.99], melody: [293.66, 329.63, 440.0, 587.33] }, // Bm7(11)
+        { pad: [110.0, 164.81, 220.0, 277.18, 369.99], melody: [329.63, 369.99, 440.0, 554.37] }, // A6/9
+        { pad: [82.41, 146.83, 196.0, 246.94, 369.99], melody: [293.66, 369.99, 493.88, 587.33] }, // Em9
+        { pad: [110.0, 146.83, 164.81, 220.0, 329.63], melody: [293.66, 329.63, 440.0, 587.33] }, // Asus4
+      ],
     };
 
-    const voiceGains = [0.22, 0.24, 0.17, 0.14, 0.09];
+    const voiceGains = [0.19, 0.21, 0.15, 0.12, 0.08];
     const detunes = [-2.5, 2.0, -3.0, 2.5, -1.5];
     const lfoRates = [0.045, 0.062, 0.078, 0.053, 0.039];
     const oscs: OscillatorNode[] = [];
     const stops: (() => void)[] = [];
 
-    VOICINGS[mood].forEach((freq, i) => {
+    // Subtle slow breathing LFO on the pad filter so warmth gently ebbs and flows
+    const filterLfo = ctx.createOscillator();
+    const filterLfoGain = ctx.createGain();
+    filterLfo.type = 'sine';
+    filterLfo.frequency.value = 0.068;
+    filterLfoGain.gain.value = 95;
+    filterLfo.connect(filterLfoGain);
+    filterLfoGain.connect(lp.frequency);
+    filterLfo.start();
+    stops.push(() => {
+      try {
+        filterLfo.stop();
+        filterLfo.disconnect();
+        filterLfoGain.disconnect();
+      } catch {}
+    });
+
+    PROGRESSIONS[mood][0].pad.forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const og = ctx.createGain();
       osc.type = 'sine';
@@ -1292,7 +1338,7 @@ class SoundscapeEngine {
       const lfoGain = ctx.createGain();
       lfo.type = 'sine';
       lfo.frequency.value = lfoRates[i];
-      lfoGain.gain.value = voiceGains[i] * 0.3;
+      lfoGain.gain.value = voiceGains[i] * 0.28;
       lfo.connect(lfoGain);
       lfoGain.connect(og.gain);
       lfo.start();
@@ -1313,17 +1359,24 @@ class SoundscapeEngine {
       });
     });
 
-    const baseGain = mood === 'good' ? 0.24 : 0.18;
+    const baseGain = mood === 'good' ? 0.135 : mood === 'pain' ? 0.105 : 0.11;
     const scoreObj = {
       gain: scoreGain,
       filter: lp,
       oscs,
       baseGain,
       mood,
+      chordIndex: 0,
+      isDucked: false,
+      chordTimer: null as number | null,
       noteTimer: null as number | null,
       stopped: false,
       stop: () => {
         scoreObj.stopped = true;
+        if (scoreObj.chordTimer !== null) {
+          clearTimeout(scoreObj.chordTimer);
+          scoreObj.chordTimer = null;
+        }
         if (scoreObj.noteTimer !== null) {
           clearTimeout(scoreObj.noteTimer);
           scoreObj.noteTimer = null;
@@ -1336,50 +1389,90 @@ class SoundscapeEngine {
       },
     };
 
-    // Delicate felt-piano notes blooming softly over the pad
-    const MELODY_POOL: Record<'intro' | 'pain' | 'good', number[]> = {
-      intro: [293.66, 329.63, 440.0, 587.33], // D4, E4, A4, D5
-      pain: [246.94, 277.18, 293.66, 369.99, 440.0], // B3, C#4, D4, F#4, A4
-      good: [293.66, 369.99, 440.0, 493.88, 554.37, 587.33, 659.25], // Dmaj9 luminous cloud
-    };
-
-    let noteStep = 0;
-    const playSoftFeltNote = () => {
+    // Slowly progress through harmonic chords every 7.5–10.5s so the underscore breathes and evolves
+    const advanceChord = () => {
       if (scoreObj.stopped || !this.ctx) return;
+      const prog = PROGRESSIONS[scoreObj.mood];
+      scoreObj.chordIndex = (scoreObj.chordIndex + 1) % prog.length;
+      const targetPad = prog[scoreObj.chordIndex].pad;
       const now = this.ctx.currentTime;
-      const pool = MELODY_POOL[scoreObj.mood];
-      const freq = pool[(noteStep + Math.floor(Math.random() * 2)) % pool.length];
-      noteStep++;
+      scoreObj.oscs.forEach((osc, i) => {
+        if (targetPad[i]) {
+          osc.frequency.setTargetAtTime(targetPad[i], now, 1.35);
+        }
+      });
+      const holdMs = scoreObj.mood === 'good' ? 7500 + Math.random() * 2500 : 8800 + Math.random() * 2800;
+      scoreObj.chordTimer = window.setTimeout(advanceChord, holdMs);
+    };
+    scoreObj.chordTimer = window.setTimeout(advanceChord, 7200);
 
+    // Delicate felt-piano 2–3 note lyrical phrases aligned to the active chord, with natural rests & stereo spread
+    const triggerSingleFeltKey = (freq: number, startOffsetSec: number, velocity: number, pan: number) => {
+      if (!this.ctx || scoreObj.stopped) return;
+      const t0 = this.ctx.currentTime + startOffsetSec;
       const o1 = this.ctx.createOscillator();
       const o2 = this.ctx.createOscillator();
       const g = this.ctx.createGain();
       const g2 = this.ctx.createGain();
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = pan;
+
       o1.type = 'sine';
       o2.type = 'triangle';
       o1.frequency.value = freq;
       o2.frequency.value = freq * 2;
-      g2.gain.value = 0.08;
+      g2.gain.value = 0.06;
 
-      const peak = scoreObj.mood === 'good' ? 0.14 : scoreObj.mood === 'pain' ? 0.095 : 0.1;
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(peak, now + 0.09);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 3.8);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(velocity, t0 + 0.085);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 3.6);
 
       o1.connect(g);
       o2.connect(g2);
       g2.connect(g);
-      g.connect(lp);
+      g.connect(panner);
+      panner.connect(lp);
 
-      o1.start(now);
-      o2.start(now);
-      o1.stop(now + 3.95);
-      o2.stop(now + 3.95);
-
-      const nextMs = scoreObj.mood === 'good' ? 2500 + Math.random() * 1900 : 3800 + Math.random() * 2400;
-      scoreObj.noteTimer = window.setTimeout(playSoftFeltNote, nextMs);
+      o1.start(t0);
+      o2.start(t0);
+      o1.stop(t0 + 3.75);
+      o2.stop(t0 + 3.75);
     };
-    scoreObj.noteTimer = window.setTimeout(playSoftFeltNote, 1100);
+
+    const playSoftFeltPhrase = () => {
+      if (scoreObj.stopped || !this.ctx) return;
+      // Leave quiet breathing space ~22% of cycles, and keep phrases ultra-gentle while narration is speaking
+      const shouldRest = Math.random() < 0.22;
+      if (!shouldRest) {
+        const prog = PROGRESSIONS[scoreObj.mood];
+        const chord = prog[scoreObj.chordIndex % prog.length];
+        const pool = chord.melody;
+        const baseVel = (scoreObj.mood === 'good' ? 0.115 : scoreObj.mood === 'pain' ? 0.08 : 0.085) * (scoreObj.isDucked ? 0.45 : 1);
+        const startIdx = Math.floor(Math.random() * pool.length);
+        const panBase = (Math.random() - 0.5) * 0.7;
+
+        // Choose a motif shape: 0 = 2-note gentle rise, 1 = 3-note lyrical arpeggio, 2 = soft 2-note sigh, 3 = single singing bell
+        const shape = Math.floor(Math.random() * 4);
+        if (shape === 0) {
+          triggerSingleFeltKey(pool[startIdx], 0, baseVel, panBase);
+          triggerSingleFeltKey(pool[(startIdx + 1) % pool.length], 0.55 + Math.random() * 0.25, baseVel * 0.78, panBase * 0.5);
+        } else if (shape === 1) {
+          triggerSingleFeltKey(pool[startIdx], 0, baseVel * 0.9, panBase);
+          triggerSingleFeltKey(pool[(startIdx + 1) % pool.length], 0.45, baseVel * 0.8, 0);
+          triggerSingleFeltKey(pool[(startIdx + 2) % pool.length], 1.05, baseVel * 0.68, -panBase * 0.6);
+        } else if (shape === 2) {
+          const hiIdx = Math.max(1, startIdx);
+          triggerSingleFeltKey(pool[hiIdx % pool.length], 0, baseVel, panBase);
+          triggerSingleFeltKey(pool[(hiIdx - 1) % pool.length], 0.7 + Math.random() * 0.2, baseVel * 0.72, -panBase * 0.4);
+        } else {
+          triggerSingleFeltKey(pool[startIdx], 0, baseVel * 0.95, panBase);
+        }
+      }
+
+      const nextMs = scoreObj.mood === 'good' ? 3200 + Math.random() * 2400 : 4200 + Math.random() * 2800;
+      scoreObj.noteTimer = window.setTimeout(playSoftFeltPhrase, nextMs);
+    };
+    scoreObj.noteTimer = window.setTimeout(playSoftFeltPhrase, 1400);
 
     this.journeyScore = scoreObj;
     this.rampGain(scoreGain, baseGain, fadeSec);
@@ -1392,35 +1485,51 @@ class SoundscapeEngine {
     const score = this.journeyScore;
     if (!score || score.stopped || !this.ctx) return;
 
-    const VOICINGS: Record<'intro' | 'pain' | 'good', number[]> = {
+    const FIRST_CHORDS: Record<'intro' | 'pain' | 'good', number[]> = {
       intro: [73.42, 110.0, 164.81, 220.0, 293.66],
       pain: [61.74, 123.47, 185.0, 220.0, 277.18],
       good: [73.42, 146.83, 185.0, 220.0, 329.63],
     };
 
-    score.mood = mood;
+    if (score.mood !== mood) {
+      score.mood = mood;
+      score.chordIndex = 0;
+    }
     const now = this.ctx.currentTime;
     const fadeSec = options?.fadeSec ?? 2.8;
-    const targetFreqs = VOICINGS[mood];
+    const targetFreqs = FIRST_CHORDS[mood];
     score.oscs.forEach((osc, i) => {
       if (targetFreqs[i]) {
         osc.frequency.setTargetAtTime(targetFreqs[i], now, Math.max(0.8, fadeSec * 0.45));
       }
     });
 
-    const targetFilterHz = mood === 'good' ? 780 : mood === 'pain' ? 460 : 540;
+    const targetFilterHz = mood === 'good' ? 760 : mood === 'pain' ? 440 : 520;
     this.rampFilter(score.filter, targetFilterHz, fadeSec);
 
-    const rawGain = mood === 'good' ? 0.24 : 0.18;
-    const finalGain = options?.boostForQuietScene ? rawGain * 1.24 : rawGain;
+    const rawGain = mood === 'good' ? 0.135 : mood === 'pain' ? 0.105 : 0.11;
+    const finalGain = options?.boostForQuietScene ? rawGain * 1.18 : rawGain;
     score.baseGain = finalGain;
-    this.rampGain(score.gain, finalGain, fadeSec);
+    // CRITICAL: Never override active voice-priority ducking while narration is speaking!
+    const appliedGain = score.isDucked ? finalGain * 0.2 : finalGain;
+    this.rampGain(score.gain, appliedGain, fadeSec);
   }
 
+  /**
+   * Voice-Priority Ducking for Stage 3 Narration:
+   * Smoothly dips BOTH the BGM score (to 20%) AND ambient soundscape channels (to 36%)
+   * while the guide voice speaks so narration is always 100% clear, then swells them back warmly.
+   */
   duckJourneyScore(ducked: boolean) {
-    if (!this.journeyScore || this.journeyScore.stopped) return;
-    const target = ducked ? this.journeyScore.baseGain * 0.62 : this.journeyScore.baseGain;
-    this.rampGain(this.journeyScore.gain, target, ducked ? 0.6 : 1.8);
+    if (this.journeyScore && !this.journeyScore.stopped) {
+      this.journeyScore.isDucked = ducked;
+      const target = ducked ? this.journeyScore.baseGain * 0.2 : this.journeyScore.baseGain;
+      this.rampGain(this.journeyScore.gain, target, ducked ? 0.35 : 2.0);
+    }
+    for (const ch of this.activeChannels.values()) {
+      const target = ducked ? Math.max(0.0001, ch.targetGain * 0.36) : ch.targetGain;
+      this.rampGain(ch.gain, target, ducked ? 0.35 : 1.8);
+    }
   }
 
   stopJourneyScore(fadeSec = 2.0) {
@@ -1428,6 +1537,10 @@ class SoundscapeEngine {
     const score = this.journeyScore;
     this.journeyScore = null;
     score.stopped = true;
+    if (score.chordTimer !== null) {
+      clearTimeout(score.chordTimer);
+      score.chordTimer = null;
+    }
     if (score.noteTimer !== null) {
       clearTimeout(score.noteTimer);
       score.noteTimer = null;

@@ -27,6 +27,7 @@ export const ReviewMapScreen: React.FC<ReviewMapScreenProps> = ({
 }) => {
   const { t } = useI18n();
   const [settled, setSettled] = useState(false);
+  const [promptDismissed, setPromptDismissed] = useState(false);
 
   const labelRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const fragRefs = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -87,11 +88,8 @@ export const ReviewMapScreen: React.FC<ReviewMapScreenProps> = ({
     >
       {/* Header */}
       <div className="fade-in-blur" style={{ textAlign: 'center' }}>
-        <div className="editorial-meta" style={{ marginBottom: '6px' }}>
+        <h1 className="serif-italic" style={{ margin: 0, fontSize: '32px', color: 'var(--ink)' }}>
           {title}
-        </div>
-        <h1 className="serif-italic" style={{ margin: 0, fontSize: '36px', color: 'var(--ink)' }}>
-          {t.review.title}
         </h1>
         <p style={{ margin: '10px auto 0', maxWidth: '560px', fontSize: '14.5px', color: 'var(--ink-soft)' }}>
           {t.review.subtitle}
@@ -151,13 +149,12 @@ export const ReviewMapScreen: React.FC<ReviewMapScreenProps> = ({
         })}
       </div>
 
-      {/* Bottom Disposition Prompt (Focused: Keep Faded / Let Go only) */}
-      {hasPain && (
+      {/* Bottom Disposition Prompt (Minimal: Question + Buttons only, disappears once chosen) */}
+      {hasPain && !promptDismissed && (
         <div
-          className="glass-panel fade-in-blur"
+          className="fade-in-blur"
           style={{
-            borderRadius: '2px',
-            padding: '22px 32px',
+            padding: '12px 16px',
             width: 'fit-content',
             maxWidth: '100%',
             margin: '0 auto',
@@ -165,7 +162,7 @@ export const ReviewMapScreen: React.FC<ReviewMapScreenProps> = ({
             flexDirection: 'column',
             alignItems: 'center',
             textAlign: 'center',
-            gap: '12px',
+            gap: '14px',
           }}
         >
           <div className="serif-italic" style={{ fontSize: '21px' }}>
@@ -175,7 +172,10 @@ export const ReviewMapScreen: React.FC<ReviewMapScreenProps> = ({
             <button
               type="button"
               className={`glass-pill ${disposition === 'faded' ? 'primary' : ''}`}
-              onClick={() => onChooseDisposition('faded')}
+              onClick={() => {
+                onChooseDisposition('faded');
+                setPromptDismissed(true);
+              }}
               title={t.review.keepFadedDesc}
             >
               {t.review.keepFaded}
@@ -183,14 +183,14 @@ export const ReviewMapScreen: React.FC<ReviewMapScreenProps> = ({
             <button
               type="button"
               className={`glass-pill ${disposition === 'released' ? 'primary' : ''}`}
-              onClick={() => onChooseDisposition('released')}
+              onClick={() => {
+                onChooseDisposition('released');
+                setPromptDismissed(true);
+              }}
               title={t.review.letGoDesc}
             >
               {t.review.letGo}
             </button>
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>
-            {disposition === 'released' ? t.review.letGoDesc : t.review.keepFadedDesc}
           </div>
         </div>
       )}

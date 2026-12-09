@@ -101,7 +101,7 @@ export const ko = {
     reversingNext: '조금 더 앞선 시간으로 천천히 옮겨가요',
     lingeringGood: '좋았던 그때의 온도에 잠시 머물러 보세요',
     fadingOut: '소리들이 하나씩 멀어지고 있어요',
-    roomFadeIn: '천천히 지금으로 돌아오고 있어요',
+    roomFadeIn: '지금으로 돌아오고 있어요',
     openEyesGuide: '천천히 눈을 떠도 괜찮아요',
     listeningStop: '음성 안전 감지 중 ("멈춰"·"그만")',
     phaseLabelPain: '스쳐 지나가는 기억',

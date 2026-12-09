@@ -779,26 +779,31 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
               checked={config.visual.abstractGenEnabled}
               onChange={(e) => update('visual', { abstractGenEnabled: e.target.checked })}
             />
-            Experimental: Allow abstract atmosphere generation for memories without photos (OFF by default)
+            [실험] 사진 없는 기억에 장면 트리거 이미지 자동 생성 (OFF 기본)
           </label>
 
           {config.visual.abstractGenEnabled && (
-            <label style={labelRow}>
-              <span>Abstract Generator Provider</span>
-              <select
-                style={selectStyle}
-                value={config.visual.abstractGenProvider}
-                onChange={(e) =>
-                  update('visual', {
-                    abstractGenProvider: e.target.value as ModalityConfig['visual']['abstractGenProvider'],
-                  })
-                }
-              >
-                <option value="procedural-canvas">Local Procedural Light Canvas (Instant, zero faces)</option>
-                <option value="openai">OpenAI DALL-E 3 (Abstract Light Wash Only)</option>
-                <option value="gemini">Gemini Imagen 3 (Abstract Light Wash Only)</option>
-              </select>
-            </label>
+            <>
+              <label style={labelRow}>
+                <span>Trigger Image Generator Provider</span>
+                <select
+                  style={selectStyle}
+                  value={config.visual.abstractGenProvider}
+                  onChange={(e) =>
+                    update('visual', {
+                      abstractGenProvider: e.target.value as ModalityConfig['visual']['abstractGenProvider'],
+                    })
+                  }
+                >
+                  <option value="openai">OpenAI gpt-image-1 / DALL-E 3 (흐릿한 장면 잔상 트리거)</option>
+                  <option value="gemini">Gemini Imagen 3 (흐릿한 장면 잔상 트리거)</option>
+                  <option value="procedural-canvas">Local Procedural Light Canvas (즉시 생성, API 비용 0)</option>
+                </select>
+              </label>
+              <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                사진을 올리지 않은 기억이 생성되면, 인물·얼굴·실루엣 없이 대화 속 장소와 분위기만 35mm 슬로우 셔터 잔상 이미지로 백그라운드 자동 생성합니다.
+              </p>
+            </>
           )}
         </div>
 
