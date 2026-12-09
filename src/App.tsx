@@ -11,7 +11,7 @@ import type {
 } from './types/memory';
 import { buildApiHeaders, loadModalityConfig, saveModalityConfig, type ModalityConfig } from './modalities/config';
 import { soundscapeEngine } from './modalities/soundscape';
-import { inferSoundKeyFromText } from './modalities/sensoryTranslation';
+import { inferSoundKeyFromText, translateOrbSensoryAtmosphere } from './modalities/sensoryTranslation';
 import { narrationEngine } from './modalities/narration';
 import {
   analyzeUploadedAudio,
@@ -1264,6 +1264,20 @@ const ReliveAppInner: React.FC = () => {
             setPreviewingSoundLabel(null);
           }
         }
+      } else if (!isTurnAudioDead() && targetOrbId) {
+        const addedNonSound = [
+          ...(result.newMemory?.cues || []),
+          ...(result.addedCues || []),
+        ].some(
+          (c) =>
+            c &&
+            (c.category === 'light' || c.category === 'smell' || c.category === 'weather' || c.category === 'touch')
+        );
+        const updatedOrb = nextOrbs.find((o) => o.id === targetOrbId);
+        if (addedNonSound && updatedOrb && config.soundscape.masterVolume > 0) {
+          const atmo = translateOrbSensoryAtmosphere(updatedOrb);
+          soundscapeEngine.previewCrossmodalTone(atmo, 2.5).catch(() => {});
+        }
       }
     } finally {
       if (speechTurnSeqRef.current === mySpeechToken) {
@@ -1731,6 +1745,11 @@ const ReliveAppInner: React.FC = () => {
     ]
   );
 
+  const workspaceAtmosphere = useMemo(() => {
+    if (screen !== 'workspace' || !activeGradientOrb || activeGradientOrb.cues.length === 0) return null;
+    return translateOrbSensoryAtmosphere(activeGradientOrb);
+  }, [screen, activeGradientOrb]);
+
   const inPersonSpace = screen === 'workspace' && Boolean(currentSession?.relationshipLabel);
 
   return (
@@ -1771,6 +1790,21 @@ const ReliveAppInner: React.FC = () => {
         isWaiting={screen === 'workspace' && (isThinking || isTranscribing)}
         onProjectFrame={handleProjectFrame}
       />
+      {workspaceAtmosphere && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 1,
+            background: `radial-gradient(ellipse 72% 62% at 50% ${Math.round(50 - workspaceAtmosphere.elevationY * 18)}%, ${workspaceAtmosphere.primaryHex}44 0%, ${workspaceAtmosphere.secondaryHex}1c 46%, transparent 78%)`,
+            opacity: Math.max(0.18, Math.min(0.42, workspaceAtmosphere.luminance * 0.45)),
+            transition: 'background 1.8s ease, opacity 1.8s ease',
+            mixBlendMode: 'screen',
+          }}
+        />
+      )}
       {atmoPhotoUrl && (
         <div className="atmo-photo-wash" style={{ backgroundImage: `url(${atmoPhotoUrl})` }} />
       )}

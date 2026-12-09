@@ -40,6 +40,7 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [companionCount, setCompanionCount] = useState(0);
   const [keys, setKeys] = useState(getRuntimeKeyOverrides());
+  const [headYaw, setHeadYaw] = useState(0);
 
   useEffect(() => {
     if (!open) return;
@@ -480,6 +481,73 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
             />
             HRTF 3D Spatial Audio (Direction & Distance Panning)
           </label>
+
+          {config.soundscape.spatialEnabled && (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1px solid rgba(255,255,255,0.08)',
+                background: 'rgba(255,255,255,0.03)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <label style={labelRow}>
+                <span>
+                  Head-Turn World-Lock Test ({headYaw > 0 ? `+${headYaw}° R` : headYaw < 0 ? `${headYaw}° L` : '0° Center'})
+                </span>
+                <input
+                  type="range"
+                  min={-90}
+                  max={90}
+                  step={5}
+                  value={headYaw}
+                  onChange={(e) => {
+                    const deg = Number(e.target.value);
+                    setHeadYaw(deg);
+                    soundscapeEngine.setHeadOrientation(deg, 0);
+                  }}
+                />
+              </label>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <button
+                  className="btn-ghost"
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  onClick={() => {
+                    soundscapeEngine.previewCue(
+                      {
+                        id: 'lab_spatial_left',
+                        category: 'sound',
+                        label: '왼쪽 창가 빗소리',
+                        soundKey: 'rain',
+                        spatial: { direction: 'left', distance: 'near', volume: 0.85, role: 'main' },
+                        source: 'user',
+                      },
+                      config,
+                      6.5
+                    );
+                  }}
+                >
+                  <Volume2 size={12} /> 왼쪽 고정 빗소리 테스트 (6.5s)
+                </button>
+                <button
+                  className="btn-ghost"
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  onClick={() => {
+                    setHeadYaw(0);
+                    soundscapeEngine.setHeadOrientation(0, 0);
+                  }}
+                >
+                  0° 초기화
+                </button>
+              </div>
+              <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                왼쪽에 고정된 소리를 틀고 슬라이더(또는 Stage 3에서 좌/우 방향키·모바일 자이로)로 고개를 돌리면 소리가 공간의 제자리에 고정됩니다.
+              </p>
+            </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
             <label style={labelRow}>

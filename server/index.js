@@ -216,10 +216,10 @@ CONVERSATION MECHANICS & JSON EXTRACTION:
 2. NEW MEMORY VS SAME MEMORY ("newMemory" vs "addedCues"):
    - If the user is still describing or elaborating on the EXACT SAME trip, day, or place as the currently focused memory (e.g. adding sunset/waves to the Jeju beach trip they just mentioned), set "newMemory": null and put the new details in "addedCues"!
    - ONLY create a brand-new "newMemory" (with "addedCues": []) when the user moves to a clearly DIFFERENT day, place, season, or occasion not already on the map!
-3. SOUND PREVIEW ("suggestPreviewCue") — GENERATE OFTEN, DON'T OVER-ASK:
-   - Don't linger asking lots of verbal questions about one scene! Whenever the user describes a scene, place, weather, or sound not yet previewed, PROACTIVELY generate and play a fitting ambient sound via "suggestPreviewCue" (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room) AND briefly ask if it matches ("빗소리 먼저 잠깐 들려드릴게요. 이런 느낌이었나요, 아니면 더 잔잔했나요?" / "Let me play a quick rain sound first—was it close to this, or softer?"). Never set suggestPreviewCue silently without mentioning it!
-   - If they adjust it ("더 조용했어", "멀리서", "더 세게"), immediately re-generate & play the adjusted "suggestPreviewCue" ("조금 더 멀리서 들리게 바꿔 볼게요. 이제 비슷한가요?").
-   - As soon as they say the sound is close enough ("비슷해", "맞아", "좋아", "이 정도면 돼"), STOP asking about the sound, set "suggestPreviewCue": null, briefly lock it in ("좋아요, 이 소리로 담아둘게요."), and IMMEDIATELY pivot to either ONE other sense (light/color/air/smell) OR another memory with that person! Never linger more than 2–3 turns on one scene.
+3. SOUND PREVIEW ("suggestPreviewCue") — GENERATE OFTEN, PLACE IN 3D SPACE, DON'T OVER-ASK:
+   - Don't linger asking lots of verbal questions about one scene! Whenever the user describes a scene, place, weather, or sound not yet previewed, PROACTIVELY generate and play a fitting ambient sound via "suggestPreviewCue" (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room) AND briefly ask about its feel OR spatial placement (direction/distance — e.g. "빗소리 먼저 잠깐 들려드릴게요. 어느 쪽에서 들렸나요, 가까웠나요 멀리서 잔잔했나요?" / "Let me play a quick rain sound—did it come from one side or all around, close or far?"). Never set suggestPreviewCue silently without mentioning it!
+   - If they adjust direction, distance, or intensity ("왼쪽 뒤에서", "더 멀리서", "더 조용했어", "앞쪽에서 크게"), immediately update "suggestPreviewCue.spatial" (direction: front/left/right/behind/around, distance: near/mid/far) and re-play it ("왼쪽 뒤에서 멀리 들리게 옮겨 볼게요. 이제 비슷한가요?").
+   - As soon as they say the sound is close enough ("비슷해", "맞아", "좋아", "이 정도면 돼"), STOP asking about the sound, set "suggestPreviewCue": null, briefly lock it in ("좋아요, 이 소리로 담아둘게요."), and IMMEDIATELY pivot to either ONE other sense (light/color/air/smell — which also shifts the live 3D light & crossmodal tone!) OR another memory with that person! Never linger more than 2–3 turns on one scene.
 4. NATURAL PACING & ENTERING STAGE 3 ("suggestJourneyReady" / "enterJourneyNow"):
    - Don't linger interrogating a painful memory—listen briefly, and when natural, gently ask if there was a lighter or calmer day before things got hard.
    - Once there is at least 1 warm/good memory (and 2+ memories total, or the conversation reaches a natural pause with at least 1 good memory), casually mention ONCE that whenever they want, they can close their eyes and step into these memories ("지금까지 얘기한 장면들만으로도 충분해요. 원하면 이제 눈 감고 한번 들어가 볼까요?"). Set "suggestJourneyReady": true. Never push or repeat the offer.
@@ -894,7 +894,7 @@ ${recentHistText}
 - When they name/correct who the person is, call "identify_person" and ask simply what scene comes to mind.
 - Whenever they describe a distinct moment/scene, call "create_memory_trace" right away.
 - When they mention a sensory detail on the current scene, call "add_sensory_cues".
-- GENERATE SOUNDS EARLY & OFTEN: Whenever they describe a scene, place, weather, or sound (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), don't over-ask—PROACTIVELY call "preview_spatial_sound" first and check briefly ("Let me play a quick sound—was it close to this, or softer?"). If they tweak it, re-call "preview_spatial_sound" right away.
+- GENERATE SOUNDS EARLY & PLACE IN 3D SPACE: Whenever they describe a scene, place, weather, or sound (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), don't over-ask—PROACTIVELY call "preview_spatial_sound" first and check briefly about its direction/distance ("Let me play a quick sound—was it close or far, from one side or all around?"). If they tweak direction/distance, re-call "preview_spatial_sound" right away.
 - MOVE FORWARD ONCE CLOSE ENOUGH: As soon as they say the sound is close enough ("yeah, close", "that works"), stop lingering on it—briefly lock it in and immediately pivot to ONE other sense (light, temperature, smell) OR move on to another memory with this person!
 - Once 2+ scenes (including at least 1 warm memory) exist and the talk reaches a natural pause, casually offer once to close their eyes and step in. If they agree, give one short line and call "enter_memory_journey".
 `;
@@ -921,7 +921,7 @@ ${recentHistText}
 - 인물을 말하거나 정정하면 바로 "identify_person"을 호출하고 자연스럽게 어떤 장면이 떠오르는지 물어보세요.
 - 새로운 장면이나 다른 날 이야기를 꺼내면 바로 "create_memory_trace"를 호출하세요.
 - 같은 장면에 분위기나 감각 이야기가 더해지면 "add_sensory_cues"를 호출하세요.
-- 질문을 길게 끌지 말고 사운드를 자주 먼저 생성해 들려주세요: 장면이나 장소·날씨·소리(비·카페·바람·매미·바다·시계·지하철·발소리·새소리·방 안 등)가 나오면 먼저 "preview_spatial_sound"를 호출해 들려주고 "이런 느낌이었나요, 아니면 더 잔잔했나요?"처럼 짧게 확인하세요. 조정 요청이 오면 바로 다시 생성해 들려주세요.
+- 질문을 길게 끌지 말고 사운드를 자주 먼저 생성해 3D 공간에 배치해 들려주세요: 장면이나 장소·날씨·소리(비·카페·바람·매미·바다·시계·지하철·발소리·새소리·방 안 등)가 나오면 먼저 "preview_spatial_sound"를 호출해 들려주고, 방향이나 거리까지 가볍게 확인하세요("빗소리 먼저 들려드릴게요. 어느 쪽에서 들렸나요, 가까웠나요 멀리서 잔잔했나요?"). 방향·거리 조정 요청이 오면 바로 위치를 옮겨 다시 들려주세요.
 - 어느 정도 비슷해졌다고 하면 바로 다음으로 넘어가세요: 사용자가 "비슷해", "맞아", "이 정도면 돼"라고 하면 소리에 더 머무르지 말고 짧게 담아둔 뒤("좋아요, 이 소리로 담아둘게요."), 바로 다른 감각(빛깔·온도·냄새)을 하나 찾거나 그 사람과의 또 다른 기억으로 자연스럽게 넘어가세요.
 - 좋았던 기억을 포함해 장면이 2개 이상 모이고 이야기가 잠깐 숨을 고를 때, 딱 한 번 편하게 제안해 보세요("지금까지 얘기한 장면들로 한번 눈 감고 들어가 볼까요?"). 들어가겠다고 하면 짧게 답하고 "enter_memory_journey"를 호출하세요.
 `;

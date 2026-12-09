@@ -1,7 +1,7 @@
 import type { MemoryOrb, SensoryCue, SoundDirection, SoundDistance, SoundSpatial, UploadedAudio } from '../types/memory';
 import { buildApiHeaders, type ModalityConfig } from './config';
 import { hapticEngine } from './haptic';
-import { inferSoundKeyFromText, translateOrbSensoryAtmosphere } from './sensoryTranslation';
+import { inferSoundKeyFromText, translateOrbSensoryAtmosphere, type TranslatedAtmosphere } from './sensoryTranslation';
 import { getCachedSfx, putCachedSfx } from '../storage/db';
 
 /**
@@ -26,20 +26,25 @@ export interface ActiveChannel {
   stop: () => void;
 }
 
-function spatialToCoords(direction: SoundDirection, distance: SoundDistance): [number, number, number] {
+function spatialToCoords(
+  direction: SoundDirection,
+  distance: SoundDistance,
+  elevationY = 0.2
+): [number, number, number] {
   const d = distance === 'near' ? 1.2 : distance === 'mid' ? 3.2 : 7.5;
+  const y = Math.max(-1.2, Math.min(2.2, elevationY));
   switch (direction) {
     case 'left':
-      return [-d * 0.9, 0.2, -d * 0.35];
+      return [-d * 0.9, y, -d * 0.35];
     case 'right':
-      return [d * 0.9, 0.2, -d * 0.35];
+      return [d * 0.9, y, -d * 0.35];
     case 'behind':
-      return [0, 0.2, d * 0.85];
+      return [0, y, d * 0.85];
     case 'front':
-      return [0, 0.2, -d];
+      return [0, y, -d];
     case 'around':
     default:
-      return [0, 0.4, -d * 0.45];
+      return [0, y + 0.2, -d * 0.45];
   }
 }
 
@@ -69,8 +74,14 @@ const ELEVENLABS_SFX_PROMPTS: Record<string, string> = {
 class SoundscapeEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterLowpass: BiquadFilterNode | null = null;
+  private masterAirShelf: BiquadFilterNode | null = null;
   private masterAnalyser: AnalyserNode | null = null;
   private masterTimeBuf: Uint8Array<ArrayBuffer> | null = null;
+  private headYawDeg = 0;
+  private headPitchDeg = 0;
+  private orientationListener: ((e: DeviceOrientationEvent) => void) | null = null;
+  private orientationZeroAlpha: number | null = null;
   private whiteNoiseBuf: AudioBuffer | null = null;
   private pinkNoiseBuf: AudioBuffer | null = null;
   private micStream: MediaStream | null = null;
@@ -101,13 +112,24 @@ class SoundscapeEngine {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.85;
-      this.masterGain.connect(this.ctx.destination);
+      this.masterLowpass = this.ctx.createBiquadFilter();
+      this.masterLowpass.type = 'lowpass';
+      this.masterLowpass.frequency.value = 18000;
+      this.masterLowpass.Q.value = 0.5;
+      this.masterAirShelf = this.ctx.createBiquadFilter();
+      this.masterAirShelf.type = 'highshelf';
+      this.masterAirShelf.frequency.value = 3400;
+      this.masterAirShelf.gain.value = 0;
+      this.masterGain.connect(this.masterLowpass);
+      this.masterLowpass.connect(this.masterAirShelf);
+      this.masterAirShelf.connect(this.ctx.destination);
       this.masterAnalyser = this.ctx.createAnalyser();
       this.masterAnalyser.fftSize = 256;
       this.masterAnalyser.smoothingTimeConstant = 0.82;
-      this.masterGain.connect(this.masterAnalyser);
+      this.masterAirShelf.connect(this.masterAnalyser);
       this.masterTimeBuf = new Uint8Array(new ArrayBuffer(this.masterAnalyser.fftSize));
       this.buildNoiseBuffers();
+      this.applyListenerOrientation(this.headYawDeg, this.headPitchDeg, true);
       hapticEngine.attachAudioContext(this.ctx);
     }
 
@@ -1415,9 +1437,159 @@ class SoundscapeEngine {
   }
 
   /**
+   * World-Locked 3D Spatial Audio (Head Orientation Tracking):
+   * Rotates the Web Audio AudioListener in world space so every HRTF PannerNode
+   * stays anchored at its real 3D position even when the user turns their head.
+   */
+  setHeadOrientation(yawDeg: number, pitchDeg = 0) {
+    this.headYawDeg = Math.max(-180, Math.min(180, yawDeg));
+    this.headPitchDeg = Math.max(-60, Math.min(60, pitchDeg));
+    this.applyListenerOrientation(this.headYawDeg, this.headPitchDeg, false);
+  }
+
+  getHeadOrientation() {
+    return { yawDeg: this.headYawDeg, pitchDeg: this.headPitchDeg };
+  }
+
+  private applyListenerOrientation(yawDeg: number, pitchDeg: number, immediate: boolean) {
+    if (!this.ctx) return;
+    const listener = this.ctx.listener;
+    const yaw = (yawDeg * Math.PI) / 180;
+    const pitch = (pitchDeg * Math.PI) / 180;
+    // Default forward is (0, 0, -1). Turning head right (+yaw) turns forward toward +X.
+    const fx = Math.sin(yaw) * Math.cos(pitch);
+    const fy = Math.sin(pitch);
+    const fz = -Math.cos(yaw) * Math.cos(pitch);
+    const ux = -Math.sin(yaw) * Math.sin(pitch);
+    const uy = Math.cos(pitch);
+    const uz = Math.cos(yaw) * Math.sin(pitch);
+
+    const now = this.ctx.currentTime;
+    if ('forwardX' in listener && listener.forwardX) {
+      if (immediate) {
+        listener.forwardX.setValueAtTime(fx, now);
+        listener.forwardY.setValueAtTime(fy, now);
+        listener.forwardZ.setValueAtTime(fz, now);
+        listener.upX.setValueAtTime(ux, now);
+        listener.upY.setValueAtTime(uy, now);
+        listener.upZ.setValueAtTime(uz, now);
+      } else {
+        listener.forwardX.setTargetAtTime(fx, now, 0.045);
+        listener.forwardY.setTargetAtTime(fy, now, 0.045);
+        listener.forwardZ.setTargetAtTime(fz, now, 0.045);
+        listener.upX.setTargetAtTime(ux, now, 0.045);
+        listener.upY.setTargetAtTime(uy, now, 0.045);
+        listener.upZ.setTargetAtTime(uz, now, 0.045);
+      }
+    } else if (typeof (listener as AudioListener & { setOrientation?: (...a: number[]) => void }).setOrientation === 'function') {
+      (listener as AudioListener & { setOrientation: (...a: number[]) => void }).setOrientation(fx, fy, fz, ux, uy, uz);
+    }
+  }
+
+  startDeviceOrientationTracking() {
+    if (this.orientationListener || typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) return;
+    this.orientationZeroAlpha = null;
+    this.orientationListener = (ev: DeviceOrientationEvent) => {
+      if (typeof ev.alpha !== 'number') return;
+      if (this.orientationZeroAlpha === null) {
+        this.orientationZeroAlpha = ev.alpha;
+      }
+      let delta = this.orientationZeroAlpha - ev.alpha;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      const pitch = typeof ev.beta === 'number' ? Math.max(-35, Math.min(35, (ev.beta - 45) * 0.5)) : 0;
+      this.setHeadOrientation(delta, pitch);
+    };
+    window.addEventListener('deviceorientation', this.orientationListener, true);
+  }
+
+  stopDeviceOrientationTracking() {
+    if (this.orientationListener) {
+      window.removeEventListener('deviceorientation', this.orientationListener, true);
+      this.orientationListener = null;
+    }
+    this.orientationZeroAlpha = null;
+  }
+
+  /**
+   * Synchronized Filter-to-Light Morphing (Spence, 2011):
+   * Smoothly opens/closes the master acoustic warmth & high-shelf airiness
+   * in lockstep with Stage 3 closed-eye light transitions.
+   */
+  setAtmosphereFilter(filterWarmthHz: number, airShelfDb = 0, durationSec = 2.8) {
+    if (!this.ctx || !this.masterLowpass || !this.masterAirShelf) return;
+    const now = this.ctx.currentTime;
+    const clampedLp = Math.max(900, Math.min(18000, filterWarmthHz * 2.2));
+    const clampedAir = Math.max(-6, Math.min(4.5, airShelfDb));
+    const tc = Math.max(0.25, durationSec * 0.42);
+    this.masterLowpass.frequency.setTargetAtTime(clampedLp, now, tc);
+    this.masterAirShelf.gain.setTargetAtTime(clampedAir, now, tc);
+  }
+
+  resetAtmosphereFilter(durationSec = 1.2) {
+    if (!this.ctx || !this.masterLowpass || !this.masterAirShelf) return;
+    const now = this.ctx.currentTime;
+    const tc = Math.max(0.15, durationSec * 0.4);
+    this.masterLowpass.frequency.setTargetAtTime(18000, now, tc);
+    this.masterAirShelf.gain.setTargetAtTime(0, now, tc);
+  }
+
+  /**
+   * Spence (2011) Crossmodal Acoustic Preview:
+   * Translates a non-auditory cue (sunlight, sunset, cool air, coffee/rain smell)
+   * into a delicate, elevated 3D harmonic timbre so the user can *feel* the cue
+   * immediately during Stage 2 conversation.
+   */
+  async previewCrossmodalTone(atmosphere: TranslatedAtmosphere, durationSec = 2.6) {
+    await this.init(false);
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    const baseHz = Math.max(150, Math.min(880, atmosphere.pitchRegisterHz || 440));
+    const fifthHz = baseHz * 1.498; // pure fifth
+    const upperHz = atmosphere.airShelfDb > 1 ? baseHz * 2.0 : baseHz * 1.25;
+
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.setPosition(0, Math.max(-0.8, Math.min(1.6, atmosphere.elevationY * 1.35)), -1.7);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(Math.max(1200, Math.min(6200, atmosphere.filterWarmthHz * 1.4)), now);
+
+    const env = this.ctx.createGain();
+    const peak = Math.min(0.11, 0.075 * (atmosphere.loudnessScale || 1));
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peak, now + 0.55);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    const freqs = [baseHz, fifthHz, upperHz];
+    const weights = [0.65, 0.25, atmosphere.airShelfDb > 1 ? 0.18 : 0.1];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, now);
+      const g = this.ctx.createGain();
+      g.gain.value = weights[idx];
+      osc.connect(g);
+      g.connect(lp);
+      osc.start(now);
+      osc.stop(now + durationSec + 0.12);
+    });
+
+    lp.connect(env);
+    env.connect(panner);
+    panner.connect(this.masterGain);
+  }
+
+  /**
    * Safety "그만하기": smooth 1.5s fade-out of every active sound.
    */
   async fadeOutAllAndStop(fadeSec = 1.5) {
+    this.stopDeviceOrientationTracking();
+    this.resetAtmosphereFilter(fadeSec);
     this.clearPointTimers();
     this.stopPreview();
     this.stopWorkspaceBed(fadeSec);

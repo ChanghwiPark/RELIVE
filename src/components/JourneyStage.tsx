@@ -59,28 +59,41 @@ function buildStorylineFallback(params: {
     summaryRaw.length <= 68 &&
     summaryRaw !== title;
 
+  const smellOrAirCue =
+    orb.valence === 'good'
+      ? orb.cues.find((c) => c.category === 'smell')?.label ||
+        orb.cues.find((c) => c.category === 'weather' || c.category === 'touch')?.label ||
+        ''
+      : '';
+
   if (locale === 'en') {
     const header = period ? `${period}, ${title}` : title;
     const summaryPart = includeSummary ? ` ${summaryRaw.replace(/\.$/, '')}.` : '';
+    const breathAnchor = smellOrAirCue
+      ? ` Take a slow breath in, letting that ${smellOrAirCue} linger around you.`
+      : '';
     if (isFirst && orb.valence === 'pain') {
       return `First, we pass gently through what stayed closest—${header}. We will only stay here briefly.`;
     }
     if (prevOrb?.valence === 'pain' && orb.valence === 'good') {
       const tail = isLast ? ' Let yourself linger for a moment in the warmth of that day.' : '';
-      return `As that heavy moment fades behind us, a warmer day opens ahead—${header}.${summaryPart}${tail}`;
+      return `As that heavy moment fades behind us, a warmer day opens ahead—${header}.${summaryPart}${breathAnchor}${tail}`;
     }
     if (isLast && orb.valence === 'good' && !isFirst) {
-      return `And resting quietly beneath all that time is ${header}.${summaryPart} Linger for a moment in the warmth of that day.`;
+      return `And resting quietly beneath all that time is ${header}.${summaryPart}${breathAnchor} Linger for a moment in the warmth of that day.`;
     }
     if (isFirst) {
-      return `We begin with ${header}.${summaryPart}`;
+      return `We begin with ${header}.${summaryPart}${breathAnchor}`;
     }
-    return `Leaving that moment softly behind, the story turns toward ${header}.${summaryPart}`;
+    return `Leaving that moment softly behind, the story turns toward ${header}.${summaryPart}${breathAnchor}`;
   }
 
   // Korean natural emotional storyline (no forced "same sound" clichés)
   const header = period ? `${period}, ${title}` : title;
   const summaryPart = includeSummary ? ` ${withKoCopula(summaryRaw)}` : '';
+  const breathAnchorKo = smellOrAirCue
+    ? ` 천천히 숨을 들이마시며 그때의 ${smellOrAirCue} 느낌에 잠시 머물러 보세요.`
+    : '';
 
   if (isFirst && orb.valence === 'pain') {
     return `먼저, 가장 가까이 남아 있던 시간부터 천천히 지나갈게요. ${withKoCopula(header)} 여기엔 오래 머물지 않고 잠시만 스쳐 지나갈게요.`;
@@ -88,19 +101,19 @@ function buildStorylineFallback(params: {
 
   if (prevOrb?.valence === 'pain' && orb.valence === 'good') {
     const tail = isLast ? ' 좋았던 그때의 온도에 잠시 머물러 보세요.' : '';
-    return `무거웠던 시간이 서서히 멀어지고, 그 너머에 남아 있던 따뜻한 날이 다가와요. ${withKoCopula(header)}${summaryPart}${tail}`;
+    return `무거웠던 시간이 서서히 멀어지고, 그 너머에 남아 있던 따뜻한 날이 다가와요. ${withKoCopula(header)}${summaryPart}${breathAnchorKo}${tail}`;
   }
 
   if (isLast && orb.valence === 'good' && !isFirst) {
-    return `그리고 그 시간들의 끝에는 아직도 온기가 남아 있는 순간이 있어요. ${withKoCopula(header)}${summaryPart} 좋았던 그때의 온도에 천천히 머물러 보세요.`;
+    return `그리고 그 시간들의 끝에는 아직도 온기가 남아 있는 순간이 있어요. ${withKoCopula(header)}${summaryPart}${breathAnchorKo} 좋았던 그때의 온도에 천천히 머물러 보세요.`;
   }
 
   if (isFirst) {
     const tail = isLast ? ' 그때의 온도에 천천히 머물러 보세요.' : '';
-    return `먼저, ${withKoCopula(header)}${summaryPart}${tail}`;
+    return `먼저, ${withKoCopula(header)}${summaryPart}${breathAnchorKo}${tail}`;
   }
 
-  return `그날의 여운을 지나, 또 다른 온기가 남아 있는 시간으로 이어져요. ${withKoCopula(header)}${summaryPart}`;
+  return `그날의 여운을 지나, 또 다른 온기가 남아 있는 시간으로 이어져요. ${withKoCopula(header)}${summaryPart}${breathAnchorKo}`;
 }
 
 async function fetchJourneyStoryline(
@@ -298,6 +311,32 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locale]);
 
+  // World-Locked Spatial Audio: track device orientation + allow Left/Right arrow head-turn testing on desktop
+  useEffect(() => {
+    if (!config.soundscape.spatialEnabled) return;
+    soundscapeEngine.setHeadOrientation(0, 0);
+    soundscapeEngine.startDeviceOrientationTracking();
+
+    const onHeadKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        const cur = soundscapeEngine.getHeadOrientation();
+        soundscapeEngine.setHeadOrientation(Math.max(-135, cur.yawDeg - 15), cur.pitchDeg);
+      } else if (e.key === 'ArrowRight') {
+        const cur = soundscapeEngine.getHeadOrientation();
+        soundscapeEngine.setHeadOrientation(Math.min(135, cur.yawDeg + 15), cur.pitchDeg);
+      } else if (e.key === 'ArrowUp') {
+        soundscapeEngine.setHeadOrientation(0, 0);
+      }
+    };
+    window.addEventListener('keydown', onHeadKey);
+    return () => {
+      window.removeEventListener('keydown', onHeadKey);
+      soundscapeEngine.stopDeviceOrientationTracking();
+      soundscapeEngine.setHeadOrientation(0, 0);
+      soundscapeEngine.resetAtmosphereFilter(0.8);
+    };
+  }, [config.soundscape.spatialEnabled]);
+
   const waitWhilePaused = async (ms: number) => {
     let remaining = ms;
     while (remaining > 0) {
@@ -411,6 +450,14 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
         setLightTransitionKey(`memory_${orb.id}_${i}`);
         setActiveIndex(i);
         setPhase('memory');
+
+        // Synchronized Filter-to-Light Morphing (Spence, 2011):
+        // Open/close master acoustic warmth & high-shelf airiness in exact lockstep with closed-eye light transition
+        const sceneFadeSec = orb.valence === 'pain' ? 2.4 : 3.4;
+        soundscapeEngine.setAtmosphereFilter(atmo.filterWarmthHz, atmo.airShelfDb, sceneFadeSec);
+        if (atmo.olfactoryCue || orb.cues.some((c) => c.category === 'light' || c.category === 'weather')) {
+          soundscapeEngine.previewCrossmodalTone(atmo, 3.0).catch(() => {});
+        }
 
         const sceneNarration =
           (aiStoryline && aiStoryline[i]?.trim()) ||
