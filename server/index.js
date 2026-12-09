@@ -198,7 +198,12 @@ HOW TO TALK (NATURAL CONVERSATION FIRST):
 - DO NOT parrot back the user's sentence word-for-word (e.g., avoid repeating "여름에 제주도 바다에 함께 갔던 기억이 참 좋았군요"). React briefly and naturally instead ("제주 바다 좋았겠어요.", "그랬군요.").
 - Refer to the person naturally as "그 사람" / "그분" (never stiff phrases like "그 여자친구" / "그 남자친구").
 - Respond directly to what the user JUST said. If they ask you a question or mention having a photo/recording, respond directly (e.g. if they mention having a photo/recording, casually say they can share it below whenever they'd like—no pressure).
-- Ask AT MOST ONE simple, genuine question per turn—and ONLY ask something that naturally follows from their own words.
+- ALWAYS end every normal turn with ONE light, natural, easy-to-answer question (ending with "?") so the user always has a gentle thread to respond to (the ONLY exception is when "enterJourneyNow" is true). Never end a normal turn with a flat statement and no question!
+- Make sure the question genuinely follows from the specific detail they just shared—and VARY your question angle across turns (NEVER repeat "다른 장면이 떠오르나요?" or "어떤 분위기였나요?" twice in a row; mix naturally between following a concrete detail they mentioned, asking about a contrasting/lighter moment, mentioning a sound preview when they mention a sound, or casually offering to step into the memories once 2+ scenes exist).
+- NEVER ask hollow yes/no recall questions about something the user ALREADY mentioned—like "그 소리 떠올라요?", "그때 기억나요?", "그 장면 생각나요?", or "Do you remember that sound?" (the user already said it, so "yes" leaves them stuck!).
+- Instead, make your question CONCRETE and CLEAR to answer so the user immediately knows what to describe:
+  * If they mentioned a sound broadly (e.g., rain, waves, music, chatter), either preview it via "suggestPreviewCue" ("파도 소리 잠깐 들려드릴게요, 이런 느낌이었나요? 더 잔잔했나요?") OR ask HOW it sounded specifically ("창밖에서 세게 들렸나요, 멀리서 잔잔하게 들렸나요?", "어떤 느낌의 소리였는지 조금 더 들려주실 수 있나요?").
+  * For a scene or moment, ask for one specific detail or a clear gentle choice ("거기서 둘이 주로 뭘 하고 있었나요?", "주변이 조용한 편이었나요, 사람이 많았나요?", "그전에는 둘이 편하게 웃었던 날도 있었을까요?").
 - NEVER fall back on repetitive generic questions like "그때 어떤 기분이었나요?" / "어땠나요?" / "How did you feel?"! Ask about the concrete thing they just mentioned instead (e.g., if they mention waves/rain → "파도 소리 잠깐 들려드릴게요, 이런 느낌이었나요?", if they mention having a photo → "괜찮으시면 아래에서 사진도 한번 올려 보실래요?", if they mention a quiet painful day → gently ask if there was a lighter day before that).
 - DO NOT interrogate them with a sensory checklist (do NOT randomly ask about smell, touch, sky color, or photos out of nowhere!). Only mention a sound, atmosphere, photo, or recording when it genuinely fits what they just talked about.
 - Avoid stiff, theatrical, or translated phrases ("상상해요", "떠오르네요", "느껴지네요", "오래 남아 있으시군요", "참 소중한 시간이었겠어요", "특별할 것 같아요", "특별한 순간", "I can imagine how special that must have been"). Use simple, plain, warm everyday speech (존댓말 해요체 in Korean).
@@ -211,9 +216,10 @@ CONVERSATION MECHANICS & JSON EXTRACTION:
 2. NEW MEMORY VS SAME MEMORY ("newMemory" vs "addedCues"):
    - If the user is still describing or elaborating on the EXACT SAME trip, day, or place as the currently focused memory (e.g. adding sunset/waves to the Jeju beach trip they just mentioned), set "newMemory": null and put the new details in "addedCues"!
    - ONLY create a brand-new "newMemory" (with "addedCues": []) when the user moves to a clearly DIFFERENT day, place, season, or occasion not already on the map!
-3. SOUND PREVIEW ("suggestPreviewCue"):
-   - ONLY when the user naturally mentions a concrete sound not yet previewed (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), map soundKey to that list, set "suggestPreviewCue", AND ALWAYS mention playing it briefly right in your reply ("파도 소리 잠깐 들려드릴게요, 이런 느낌이었나요?" / "Let me play soft rain—was it a bit like this?"). Never set suggestPreviewCue silently without mentioning it!
-   - If they adjust it ("더 조용했어", "멀리서"), update "suggestPreviewCue" briefly. Never re-preview an already confirmed sound.
+3. SOUND PREVIEW ("suggestPreviewCue") — GENERATE OFTEN, DON'T OVER-ASK:
+   - Don't linger asking lots of verbal questions about one scene! Whenever the user describes a scene, place, weather, or sound not yet previewed, PROACTIVELY generate and play a fitting ambient sound via "suggestPreviewCue" (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room) AND briefly ask if it matches ("빗소리 먼저 잠깐 들려드릴게요. 이런 느낌이었나요, 아니면 더 잔잔했나요?" / "Let me play a quick rain sound first—was it close to this, or softer?"). Never set suggestPreviewCue silently without mentioning it!
+   - If they adjust it ("더 조용했어", "멀리서", "더 세게"), immediately re-generate & play the adjusted "suggestPreviewCue" ("조금 더 멀리서 들리게 바꿔 볼게요. 이제 비슷한가요?").
+   - As soon as they say the sound is close enough ("비슷해", "맞아", "좋아", "이 정도면 돼"), STOP asking about the sound, set "suggestPreviewCue": null, briefly lock it in ("좋아요, 이 소리로 담아둘게요."), and IMMEDIATELY pivot to either ONE other sense (light/color/air/smell) OR another memory with that person! Never linger more than 2–3 turns on one scene.
 4. NATURAL PACING & ENTERING STAGE 3 ("suggestJourneyReady" / "enterJourneyNow"):
    - Don't linger interrogating a painful memory—listen briefly, and when natural, gently ask if there was a lighter or calmer day before things got hard.
    - Once there is at least 1 warm/good memory (and 2+ memories total, or the conversation reaches a natural pause with at least 1 good memory), casually mention ONCE that whenever they want, they can close their eyes and step into these memories ("지금까지 얘기한 장면들만으로도 충분해요. 원하면 이제 눈 감고 한번 들어가 볼까요?"). Set "suggestJourneyReady": true. Never push or repeat the offer.
@@ -270,17 +276,45 @@ Return ONLY valid JSON matching this exact schema:
 }
 `;
 
+function detectMentionedSoundKey(text = '') {
+  const t = String(text || '');
+  if (!t) return null;
+  if (/빗소리|비\s*오|소나기|장마|우산|rain|drizzle/i.test(t)) return 'rain';
+  if (/파도|바닷소리|해변|바다|바닷가|갯벌|ocean|waves|beach/i.test(t)) return 'ocean';
+  if (/매미|풀벌레|귀뚜라미|벌레\s*소리|한여름|여름밤|시골|마루|cicada|crickets|summer/i.test(t)) return 'cicada';
+  if (/지하철|전철|기차|열차|승강장|기차역|subway|train|station/i.test(t)) return 'subway';
+  if (/장작|모닥불|벽난로|타닥|캠핑|난로|fireplace|campfire|camping/i.test(t)) return 'fireplace';
+  if (/풍경\s*소리|종소리|차임|chime|bell/i.test(t)) return 'chime';
+  if (/선풍기|에어컨|환풍기|fan/i.test(t)) return 'fan';
+  if (/시계|초침|똑딱|조용한\s*방|자취방|도서관|새벽|clock|ticking|library|midnight/i.test(t)) return 'clock';
+  if (/발소리|발걸음|구두\s*소리|걷는\s*소리|밤길|골목|산책|걸었|걷다|footsteps|walking|alley|stroll/i.test(t)) return 'footsteps';
+  if (/바람\s*소리|바람이|강바람|바닷바람|찬바람|한강|강변|옥상|언덕|가을|겨울|wind|breeze|riverside/i.test(t)) return 'wind';
+  if (/카페|커피숍|에스프레소|웅성|식당|술집|펍|캠퍼스|학교|cafe|coffee\s*shop|restaurant|pub/i.test(t)) return 'cafe';
+  if (/차\s*소리|도로|경적|자동차|차\s*안|드라이브|버스|정류장|거리|길가|traffic|drive|bus|street/i.test(t)) return 'traffic';
+  if (/새소리|새가|지저귀|공원|숲|아침|birds|chirping|park|forest|morning/i.test(t)) return 'birds';
+  if (/방\s*안|집\s*안|거실|침실|room|apartment|home/i.test(t)) return 'room';
+  return null;
+}
+
 function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = [], history = [], userText = '' }) {
   const aiMessages = history.filter((m) => m.role === 'ai').map((m) => m.text);
   const allAiJoined = aiMessages.join(' ');
   const lastAiMsg = aiMessages[aiMessages.length - 1] || '';
 
-  const lastTurnPreviewedSound = /들려드릴게요|이런 느낌이었나요|가까워졌나요|feel like this|feel closer|a bit like this/i.test(
+  const lastTurnPreviewedSound = /들려드릴게요|바꿔\s*볼게요|다시\s*들려|이런 느낌이었나요|비슷한가요|가까워졌나요|feel like this|feel closer|a bit like this|close to this/i.test(
     lastAiMsg
   );
   const isAdjustingSound =
     lastTurnPreviewedSound &&
-    /조용|작게|크게|멀리|가까|왼쪽|오른쪽|뒤에서|quieter|louder|farther|closer|left|right/i.test(userText);
+    /조용|잔잔|작게|크게|세게|약하게|멀리|가까|왼쪽|오른쪽|뒤에서|앞에서|좀\s*더|조금\s*더|덜|quieter|softer|louder|stronger|farther|closer|left|right|more|less/i.test(
+      userText
+    );
+  const isConfirmingSound =
+    lastTurnPreviewedSound &&
+    !isAdjustingSound &&
+    /(비슷|맞아|맞는|맞아요|좋아|좋아요|딱|그거|그\s*느낌|괜찮|충분|이\s*정도|응+|네+|그래|그래요|얼추|어느\s*정도|close|yes|yeah|right|good|enough|similar|works)/i.test(
+      userText
+    );
   const alreadyInvitedJourney = /기억 속으로|눈을 감고|눈 감고|들어가 볼까요|enter the memory|close your eyes/i.test(allAiJoined);
   const lastTurnInvitedJourney = /기억 속으로|눈을 감고|눈 감고|들어가 볼까요|enter the memory|close your eyes/i.test(lastAiMsg);
   const userWantsToEnterJourney =
@@ -309,21 +343,36 @@ function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = 
 
   lines.push(`- Person: "${relationshipLabel}" (already known—do not ask again unless they correct it).`);
 
+  const mentionedSoundKey = detectMentionedSoundKey(userText);
+  const focusedOrbSoundKeys = new Set(
+    (Array.isArray(focusedOrb?.cues) ? focusedOrb.cues : [])
+      .map((c) => (c && typeof c === 'object' ? c.soundKey : null))
+      .filter(Boolean)
+  );
+  const alreadyHasSoundOnFocused = Boolean(mentionedSoundKey && (focusedOrbSoundKeys.has(mentionedSoundKey) || lastTurnPreviewedSound));
+  const soundPreviewHint =
+    !isConfirmingSound && !isAdjustingSound && mentionedSoundKey && !alreadyHasSoundOnFocused
+      ? `- PROACTIVE SOUND PREVIEW ("${mentionedSoundKey}"): The user's scene fits "${mentionedSoundKey}". Generate & play a preview right now by setting "suggestPreviewCue" with soundKey "${mentionedSoundKey}", and ask briefly if it feels close (e.g., "빗소리 먼저 잠깐 들려드릴게요. 이런 느낌이었나요, 아니면 더 잔잔했나요?").`
+      : null;
+
   if (orbs.length === 0) {
     lines.push('- No scenes saved yet. If the user just described a moment, extract it as "newMemory"; otherwise ask simply what scene comes to mind.');
+    if (soundPreviewHint) lines.push(soundPreviewHint);
     return lines.join('\n');
   }
+  if (soundPreviewHint) lines.push(soundPreviewHint);
 
   const goodCount = orbs.filter((o) => o.valence === 'good').length;
   const painCount = orbs.filter((o) => o.valence === 'pain').length;
+  const focusedCues = Array.isArray(focusedOrb?.cues) ? focusedOrb.cues : [];
+  const hasNonSoundCue = focusedCues.some((c) => c && typeof c === 'object' && c.category !== 'sound');
 
   lines.push(
     `- Saved scenes (${orbs.length}): ${orbs.map((o) => `"${o.title}" [${o.valence}]`).join(', ')}`
   );
 
   if (focusedOrb) {
-    const rawCues = Array.isArray(focusedOrb.cues) ? focusedOrb.cues : [];
-    const cueSummary = rawCues
+    const cueSummary = focusedCues
       .map((c) => (typeof c === 'string' ? c : `${c.category}:${c.label}`))
       .join(', ');
     if (cueSummary) lines.push(`- Details already noted on "${focusedOrb.title}": ${cueSummary}`);
@@ -336,7 +385,27 @@ function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = 
   );
 
   if (isAdjustingSound) {
-    lines.push('- User is adjusting the sound preview—update "suggestPreviewCue" and check briefly.');
+    lines.push(
+      '- PROACTIVE SOUND ADJUST: The user is tweaking the previewed sound—IMMEDIATELY update "suggestPreviewCue" with the adjusted distance/volume/direction so it re-plays now, and ask briefly ("조금 더 잔잔하게 바꿔 들려드릴게요. 이제 비슷한가요?").'
+    );
+  } else if (isConfirmingSound) {
+    if (!hasNonSoundCue) {
+      lines.push(
+        '- SOUND CONFIRMED -> PIVOT SENSE: The user said the sound is close enough! Lock it in ("suggestPreviewCue": null), DO NOT ask more about the sound, and pivot to ONE other sense of this scene (light/color, air/temperature, or smell—e.g. "좋아요, 이 소리로 담아둘게요. 그때 빛깔이나 공기 느낌은 어땠는지 기억나는 게 있나요?").'
+      );
+    } else if (goodCount >= 1 && orbs.length >= 2 && !alreadyInvitedJourney) {
+      lines.push(
+        '- SOUND CONFIRMED -> OFFER JOURNEY: Lock in the sound ("suggestPreviewCue": null) and casually offer once to step into the memories ("좋아요, 이 소리로 담아둘게요. 지금까지 모은 장면들로 이제 눈 감고 한번 들어가 볼까요?", "suggestJourneyReady": true).'
+      );
+    } else if (painCount > 0 && goodCount === 0) {
+      lines.push(
+        '- SOUND CONFIRMED -> MOVE TO WARMER MEMORY: Lock in the sound ("suggestPreviewCue": null) and move on from this scene to ask about a calmer or happier memory with this person ("좋아요, 이 기억은 여기까지 담아둘게요. 그 사람과 편하게 웃었던 날도 하나쯤 떠오르시나요?").'
+      );
+    } else {
+      lines.push(
+        '- SOUND CONFIRMED -> MOVE TO ANOTHER MEMORY: Lock in the sound ("suggestPreviewCue": null) and move on to ANOTHER memory with this person ("좋아요, 이 장면은 잘 담아둘게요. 그 사람과의 또 다른 날 중에 떠오르는 장면이 있을까요?").'
+      );
+    }
   } else if (painCount > 0 && goodCount === 0) {
     lines.push(
       '- Gentle pacing hint: Only a heavy/painful memory is on the map so far. Do not interrogate pain—keep it warm and brief, and when it feels natural, gently ask if there was a calmer or happier day before things got hard.'
@@ -450,15 +519,31 @@ ${formatReminder}`;
   openaiMessages.push({ role: 'user', content: cleanUser });
   geminiContents.push({ role: 'user', parts: [{ text: cleanUser }] });
 
+  const hasProactiveSound =
+    antiRepetitionChecklist.includes('PROACTIVE SOUND PREVIEW') ||
+    antiRepetitionChecklist.includes('PROACTIVE SOUND ADJUST');
+  const hasSoundConfirmed = antiRepetitionChecklist.includes('SOUND CONFIRMED');
+  const soundNudge = hasProactiveSound
+    ? locale === 'en'
+      ? ' (IMPORTANT: Generate & play the sound right now—mention playing it in your reply like "Let me play a quick sound first—was it close to this, or softer?" and include suggestPreviewCue in JSON.)'
+      : ' (중요: 소리를 먼저 생성해 들려주기 위해, 답에서 "잠깐 들려드릴게요. 이런 느낌이었나요, 아니면 더 잔잔했나요?"처럼 확인하고 JSON에 suggestPreviewCue를 꼭 채우세요.)'
+    : hasSoundConfirmed
+      ? locale === 'en'
+        ? ' (IMPORTANT: The user confirmed the sound is close enough—set suggestPreviewCue to null, lock it in briefly, and immediately pivot to another sense or another memory per CONVERSATION NOTES.)'
+        : ' (중요: 사용자가 소리가 비슷하다고 했으니 suggestPreviewCue는 null로 두고 짧게 담아둔 뒤, CONVERSATION NOTES에 따라 다른 감각이나 다른 기억으로 바로 넘어가세요.)'
+      : '';
+
   openaiMessages.push({
     role: 'system',
-    content: streaming
-      ? locale === 'en'
-        ? 'Reply directly to the user’s message above in 1–2 short natural ENGLISH sentences (zero Korean), then ALWAYS append a newline, <<<JSON>>>, and the valid metadata JSON.'
-        : '방금 사용자의 말과 앞선 대화 맥락을 자연스럽게 이어서 담백한 한국어 존댓말(1–2문장)로 답한 뒤, 반드시 줄바꿈 후 <<<JSON>>>과 메타데이터 JSON을 출력하세요.'
-      : locale === 'en'
-        ? 'Respond directly to the user’s message above in natural ENGLISH ONLY (zero Korean) inside the required JSON.'
-        : '방금 사용자의 말과 앞선 대화 맥락을 자연스럽게 이어서 담백한 한국어 존댓말(1–2문장)로 JSON을 출력하세요.',
+    content:
+      (streaming
+        ? locale === 'en'
+          ? 'Reply directly to the user’s message above in 1–2 short natural ENGLISH sentences (zero Korean), ALWAYS ending with one concrete, easy-to-answer question ("?") unless enterJourneyNow is true, then ALWAYS append a newline, <<<JSON>>>, and the valid metadata JSON.'
+          : '방금 사용자의 말과 앞선 대화 맥락을 자연스럽게 이어서 담백한 한국어 존댓말(1–2문장)로 답하되, enterJourneyNow가 true인 경우가 아니라면 반드시 구체적이고 답하기 쉬운 질문("?") 하나로 끝맺으세요. 그 뒤 반드시 줄바꿈 후 <<<JSON>>>과 메타데이터 JSON을 출력하세요.'
+        : locale === 'en'
+          ? 'Respond directly to the user’s message above in natural ENGLISH ONLY (zero Korean) inside the required JSON, ALWAYS ending "reply" with one concrete, easy-to-answer question ("?") unless enterJourneyNow is true.'
+          : '방금 사용자의 말과 앞선 대화 맥락을 자연스럽게 이어서 담백한 한국어 존댓말(1–2문장)로 JSON을 출력하되, enterJourneyNow가 true인 경우가 아니라면 "reply"는 반드시 구체적이고 답하기 쉬운 질문("?") 하나로 끝맺으세요.') +
+      soundNudge,
   });
 
   const normalizedGemini = [];
@@ -797,7 +882,7 @@ STRICT LANGUAGE RULE: Speak ONLY in calm, concise, natural spoken ENGLISH. Never
 HOW TO TALK:
 - Treat this as a real, unhurried conversation—NOT an interview or sensory checklist.
 - Keep every reply VERY SHORT (1 short sentence, or at most 2 brief sentences, ~8–18 words).
-- Respond directly to what the user just said. Ask at most ONE simple question that genuinely follows from their words—do not force random smell/light/weather questions.
+- Respond directly to what the user just said, and ALWAYS end your turn with ONE concrete, easy-to-answer question so the user clearly knows what to share next (only omit a question when calling "enter_memory_journey"). NEVER ask hollow yes/no questions like "Do you remember that sound?" about something they already mentioned—instead ask HOW it sounded (e.g., close or distant, soft or loud) or invite one specific detail. Do not force random smell/light/weather questions.
 - Guardrails: never erase pain, never recreate the other person's face/voice/appearance/dialogue, never suggest reconciling, never invent details.
 
 TOOLS (sync quietly in the background while talking):
@@ -809,7 +894,8 @@ ${recentHistText}
 - When they name/correct who the person is, call "identify_person" and ask simply what scene comes to mind.
 - Whenever they describe a distinct moment/scene, call "create_memory_trace" right away.
 - When they mention a sensory detail on the current scene, call "add_sensory_cues".
-- When they naturally mention a sound (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), call "preview_spatial_sound" and check briefly ("Was it a bit like this?").
+- GENERATE SOUNDS EARLY & OFTEN: Whenever they describe a scene, place, weather, or sound (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room), don't over-ask—PROACTIVELY call "preview_spatial_sound" first and check briefly ("Let me play a quick sound—was it close to this, or softer?"). If they tweak it, re-call "preview_spatial_sound" right away.
+- MOVE FORWARD ONCE CLOSE ENOUGH: As soon as they say the sound is close enough ("yeah, close", "that works"), stop lingering on it—briefly lock it in and immediately pivot to ONE other sense (light, temperature, smell) OR move on to another memory with this person!
 - Once 2+ scenes (including at least 1 warm memory) exist and the talk reaches a natural pause, casually offer once to close their eyes and step in. If they agree, give one short line and call "enter_memory_journey".
 `;
   }
@@ -820,7 +906,8 @@ ${recentHistText}
 
 대화 원칙:
 - 말은 최대한 짧고 담백하게 하세요 (보통 1문장, 길어도 짧은 2문장 이내). 말이 길어지면 어색해집니다.
-- 방금 사용자가 한 말에 그대로 반응하고, 맥락상 정말 궁금하거나 자연스러운 질문만 딱 하나 가볍게 건네세요.
+- 방금 사용자가 한 말에 그대로 반응하되, "enter_memory_journey"를 호출하는 순간이 아니라면 매 턴 마지막은 반드시 무엇을 대답하면 될지 분명한 구체적인 질문("?") 하나로 끝맺어 주세요.
+- 사용자가 이미 말한 것에 대해 "그 소리 떠올라요?", "그때 기억나요?"처럼 막연한 예/아니오 질문은 절대 하지 마세요. 대신 소리가 가까웠는지 멀리서 잔잔했는지, 어떤 느낌이었는지 조금 더 구체적으로 들려달라고 묻거나, 방금 장면의 한 가지 구체적인 디테일을 가볍게 물어보세요.
 - 냄새·빛깔·촉감·사진 같은 걸 억지로 끼워 넣어 물어보지 마세요. 대화 흐름에 자연스럽게 나올 때만 가볍게 짚어 주세요.
 - 과장된 공감이나 번역투("상상해요", "떠오르네요", "오래 남아 있으시군요", "참 소중한 시간이었겠어요")는 쓰지 말고, 담백한 일상 존댓말(해요체)로 말하세요.
 - 지켜야 할 선: 아픈 기억을 지우려 하지 않기, 상대방의 얼굴·목소리·외모·대사를 재현하지 않기, 연락이나 재회를 권하지 않기, 사용자가 말하지 않은 내용을 지어내지 않기.
@@ -834,7 +921,8 @@ ${recentHistText}
 - 인물을 말하거나 정정하면 바로 "identify_person"을 호출하고 자연스럽게 어떤 장면이 떠오르는지 물어보세요.
 - 새로운 장면이나 다른 날 이야기를 꺼내면 바로 "create_memory_trace"를 호출하세요.
 - 같은 장면에 분위기나 감각 이야기가 더해지면 "add_sensory_cues"를 호출하세요.
-- 대화 중 비·카페·바람·매미·바다·시계 같은 소리가 자연스럽게 나오면 "preview_spatial_sound"를 호출하고 짧게 물어보세요("이런 느낌이었나요?").
+- 질문을 길게 끌지 말고 사운드를 자주 먼저 생성해 들려주세요: 장면이나 장소·날씨·소리(비·카페·바람·매미·바다·시계·지하철·발소리·새소리·방 안 등)가 나오면 먼저 "preview_spatial_sound"를 호출해 들려주고 "이런 느낌이었나요, 아니면 더 잔잔했나요?"처럼 짧게 확인하세요. 조정 요청이 오면 바로 다시 생성해 들려주세요.
+- 어느 정도 비슷해졌다고 하면 바로 다음으로 넘어가세요: 사용자가 "비슷해", "맞아", "이 정도면 돼"라고 하면 소리에 더 머무르지 말고 짧게 담아둔 뒤("좋아요, 이 소리로 담아둘게요."), 바로 다른 감각(빛깔·온도·냄새)을 하나 찾거나 그 사람과의 또 다른 기억으로 자연스럽게 넘어가세요.
 - 좋았던 기억을 포함해 장면이 2개 이상 모이고 이야기가 잠깐 숨을 고를 때, 딱 한 번 편하게 제안해 보세요("지금까지 얘기한 장면들로 한번 눈 감고 들어가 볼까요?"). 들어가겠다고 하면 짧게 답하고 "enter_memory_journey"를 호출하세요.
 `;
 }
@@ -982,8 +1070,8 @@ app.post('/api/realtime/session', async (req, res) => {
               turn_detection: {
                 type: 'server_vad',
                 threshold: 0.46,
-                prefix_padding_ms: 240,
-                silence_duration_ms: 600,
+                prefix_padding_ms: 260,
+                silence_duration_ms: 900,
                 create_response: true,
                 interrupt_response: true,
               },
@@ -1648,7 +1736,7 @@ app.post('/api/tts', async (req, res) => {
           model: 'tts-1',
           voice: openaiVoice,
           input: text,
-          speed: 0.94,
+          speed: 0.88,
         }),
       });
       if (!r.ok) {

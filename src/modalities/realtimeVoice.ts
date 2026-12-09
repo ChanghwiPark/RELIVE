@@ -259,10 +259,12 @@ class RealtimeVoiceEngine {
         break;
 
       case 'response.done': {
-        // If no audio buffer event fired (e.g. tool-only turn), ensure speaking state resets cleanly
-        const resp = evt.response as { output?: Array<{ type?: string }> } | undefined;
+        // Always clear any partial in-flight transcript if a response was cancelled/interrupted mid-sentence
+        const resp = evt.response as { status?: string; output?: Array<{ type?: string }> } | undefined;
         const hasAudio = resp?.output?.some((o) => o.type === 'message');
-        if (!hasAudio) {
+        if (resp?.status === 'cancelled' || !hasAudio) {
+          this.aiTranscriptBuf = '';
+          this.callbacks.onAiTranscriptDelta?.('');
           this.callbacks.onAiSpeakingChange?.(false);
         }
         break;

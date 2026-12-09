@@ -519,6 +519,7 @@ const ReliveAppInner: React.FC = () => {
               const label = String(args.label || '').trim();
               const title = String(args.title || `${label}의 기억`).trim();
               const relType = (args.type as MemoryMapSession['relationshipType']) || 'other';
+              const isFirstReveal = !sess.relationshipLabel && Boolean(label);
               if (label) {
                 const updated: MemoryMapSession = {
                   ...sess,
@@ -529,6 +530,12 @@ const ReliveAppInner: React.FC = () => {
                 currentSessionRef.current = updated;
                 setCurrentSession(updated);
                 persistCurrentSession(updated).catch(() => {});
+              }
+              if (isFirstReveal) {
+                // Wait for the full 2.4s chapter title reveal animation (+ calm breath) BEFORE letting AI ask the next question!
+                setIsChapterTransitioning(true);
+                await new Promise((r) => setTimeout(r, 2750));
+                if (!cancelled) setIsChapterTransitioning(false);
               }
               return { ok: true, label, title };
             }
@@ -861,7 +868,12 @@ const ReliveAppInner: React.FC = () => {
           {
             signal: abortCtrl.signal,
             onDelta: (partial) => {
-              if (!isTurnAudioDead()) setStreamingAiText(partial);
+              // Avoid flashing an awkward partial fragment like "괜찮아요," mid-comma before a full sentence or clause arrives
+              if (isTurnAudioDead()) return;
+              const trimmed = partial.trim();
+              if (trimmed.length >= 10 || /[.?!요다]$/.test(trimmed)) {
+                setStreamingAiText(partial);
+              }
             },
             onSentence: (sentence) => {
               if (!isTurnAudioDead()) activeSpeaker?.enqueue(sentence);
@@ -1074,7 +1086,7 @@ const ReliveAppInner: React.FC = () => {
       const isFirstPersonReveal = !withUser.relationshipLabel && Boolean(nextRelLabel);
 
       if (isFirstPersonReveal) {
-        // 1. Trigger chapter title transition FIRST over the clean 3D space (no overlapping AI question!)
+        // 1. Trigger chapter title transition FIRST over the clean 3D space (wait until animation fully finishes + calm breath!)
         const revealSession: MemoryMapSession = {
           ...withUser,
           relationshipType: nextRelType,
@@ -1083,8 +1095,9 @@ const ReliveAppInner: React.FC = () => {
           orbs: nextOrbs,
         };
         setIsChapterTransitioning(true);
+        currentSessionRef.current = revealSession;
         setCurrentSession(revealSession);
-        await new Promise((r) => setTimeout(r, 2450));
+        await new Promise((r) => setTimeout(r, 2750));
         setIsChapterTransitioning(false);
       }
 
@@ -1150,7 +1163,12 @@ const ReliveAppInner: React.FC = () => {
           }
         }
       } else {
-        // Baseline (or first chapter-reveal turn): measure first-audio latency and speak full reply
+        // Baseline (or first chapter-reveal turn): gentle breathing floor if processing was super fast, zero extra wait if already slow
+        const elapsedMs = performance.now() - turnStartMs;
+        if (!isFirstPersonReveal && elapsedMs < 750) {
+          await new Promise((r) => setTimeout(r, 750 - elapsedMs));
+          if (isTurnAudioDead()) return;
+        }
         if (!firstAudioMeasured) {
           firstAudioMeasured = true;
           setLastTurnLatencyMs(Math.round(performance.now() - turnStartMs));
@@ -1248,7 +1266,10 @@ const ReliveAppInner: React.FC = () => {
         }
       }
     } finally {
-      setIsThinking(false);
+      if (speechTurnSeqRef.current === mySpeechToken) {
+        setIsThinking(false);
+        setStreamingAiText('');
+      }
     }
   };
 

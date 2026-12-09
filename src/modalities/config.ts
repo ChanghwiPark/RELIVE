@@ -100,7 +100,7 @@ export const DEFAULT_MODALITY_CONFIG: ModalityConfig = {
     mode: 'streaming-pipeline',
     realtimeModel: 'gpt-realtime-mini',
     realtimeVoice: 'shimmer',
-    turnSilenceMs: 680,
+    turnSilenceMs: 920,
   },
   llm: {
     provider: 'openai',
@@ -112,7 +112,7 @@ export const DEFAULT_MODALITY_CONFIG: ModalityConfig = {
     elevenLabsModel: 'eleven_flash_v2_5',
     elevenLabsVoiceId: 'EXAVITQu4vr4xnSDxMaL',
     openaiVoice: 'shimmer',
-    speechRate: 0.94,
+    speechRate: 0.9,
     volume: 0.9,
   },
   soundscape: {
