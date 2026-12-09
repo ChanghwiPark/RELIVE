@@ -1642,6 +1642,36 @@ const ReliveAppInner: React.FC = () => {
     }
   };
 
+  // Adjust per-memory image blur radius (0..18px) and persist
+  const handleChangeOrbImageBlur = async (orbId: string, blurPx: number) => {
+    const latest = currentSessionRef.current;
+    if (!latest) return;
+    const clamped = Math.max(0, Math.min(18, Math.round(blurPx)));
+    const nextOrbs = latest.orbs.map((o) => (o.id === orbId ? { ...o, imageBlurPx: clamped } : o));
+    const updated = { ...latest, orbs: nextOrbs };
+    currentSessionRef.current = updated;
+    setCurrentSession(updated);
+    if (updated.relationshipLabel) {
+      persistCurrentSession(updated).catch(() => {});
+    }
+  };
+
+  // Remove uploaded photo or generated trigger image from a memory orb (without re-triggering auto-gen)
+  const handleRemoveOrbImage = async (orb: MemoryOrb) => {
+    autoGenAttemptedRef.current.add(orb.id);
+    const latest = currentSessionRef.current;
+    if (!latest) return;
+    const nextOrbs = latest.orbs.map((o) =>
+      o.id === orb.id ? { ...o, photo: undefined, abstractImageUrl: undefined } : o
+    );
+    const updated = { ...latest, orbs: nextOrbs };
+    currentSessionRef.current = updated;
+    setCurrentSession(updated);
+    if (updated.relationshipLabel) {
+      await persistCurrentSession(updated);
+    }
+  };
+
   // Automatically generate trigger images in the background for ANY photo-less orb when experimental toggle is ON
   useEffect(() => {
     if (screen !== 'workspace' || !config.visual.abstractGenEnabled || !currentSession) return;
@@ -1820,6 +1850,7 @@ const ReliveAppInner: React.FC = () => {
         painDisposition={currentSession?.painDisposition || 'faded'}
         reviewSettled={reviewSettled}
         abstractGenEnabled={config.visual.abstractGenEnabled}
+        blurRadiusPx={config.visual.blurRadiusPx}
         isWaiting={screen === 'workspace' && (isThinking || isTranscribing)}
         onProjectFrame={handleProjectFrame}
       />
@@ -1920,6 +1951,8 @@ const ReliveAppInner: React.FC = () => {
             onMoveOrb3D={handleMoveOrb3D}
             onStartJourney={() => handleStartJourney()}
             onGenerateAbstract={handleGenerateAbstract}
+            onRemoveOrbImage={handleRemoveOrbImage}
+            onChangeOrbImageBlur={handleChangeOrbImageBlur}
             onDivingOrbChange={setDivingOrbId}
             onDrag3DPreviewChange={setDrag3DPreview}
             cameraOrbit={cameraOrbit}

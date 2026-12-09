@@ -38,6 +38,7 @@ interface Relive3DSceneProps {
   painDisposition: PainDisposition;
   reviewSettled: boolean;
   abstractGenEnabled: boolean;
+  blurRadiusPx?: number;
   isWaiting?: boolean;
   onProjectFrame?: (projected: Record<string, Projected3DOrb>) => void;
 }
@@ -213,6 +214,7 @@ uniform float uSensory;     // 0.0..1.0 (inner core warmth/richness)
 uniform float uOpacity;
 uniform float uLayer;       // 0.0 = back wide veil, 1.0 = front focal plane
 uniform float uHasPhoto;    // 0.0 or 1.0
+uniform float uBlurRadius;  // 0.0 .. 18.0 px (from Modality Lab)
 uniform sampler2D uPhotoTex;
 
 ${COMMON_NOISE_GLSL}
@@ -255,20 +257,22 @@ void main() {
   baseCol += (fineLines - 0.5) * mix(0.065, 0.04, uFocus);
 
   if (uHasPhoto > 0.5 && uLayer > 0.5) {
-    float blurSpan = mix(0.095, 0.042, uFocus);
+    float blurScale = clamp(uBlurRadius / 7.0, 0.0, 2.8);
+    float blurNorm = clamp(blurScale, 0.0, 1.0);
+    float blurSpan = mix(0.095, 0.042, uFocus) * blurScale;
     vec3 photoAccum = vec3(0.0);
     float wSum = 0.0;
     for (int i = -4; i <= 4; i++) {
       float fi = float(i);
       float w = exp(-0.18 * fi * fi);
-      vec2 sampleUv = clamp(uv + vec2(fi * blurSpan * 0.28, (streak - 0.5) * 0.012), 0.02, 0.98);
+      vec2 sampleUv = clamp(uv + vec2(fi * blurSpan * 0.28, (streak - 0.5) * 0.012 * blurScale), 0.02, 0.98);
       photoAccum += texture2D(uPhotoTex, sampleUv).rgb * w;
       wSum += w;
     }
     vec3 photoCol = photoAccum / wSum;
-    photoCol = mix(photoCol, baseCol, 0.28);
-    float photoMask = smoothstep(0.25, 0.85, coreMask);
-    baseCol = mix(baseCol, photoCol, photoMask * 0.88);
+    photoCol = mix(photoCol, baseCol, mix(0.05, 0.28, blurNorm));
+    float photoMask = smoothstep(mix(0.06, 0.25, blurNorm), mix(0.38, 0.85, blurNorm), coreMask);
+    baseCol = mix(baseCol, photoCol, photoMask * mix(0.98, 0.88, blurNorm));
   }
 
   float breath = 0.94 + 0.06 * sin(uTime * 0.9 + uSeed * 3.0);
@@ -314,6 +318,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
   painDisposition,
   reviewSettled,
   abstractGenEnabled,
+  blurRadiusPx = 7,
   isWaiting = false,
   onProjectFrame,
 }) => {
@@ -330,6 +335,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
     painDisposition,
     reviewSettled,
     abstractGenEnabled,
+    blurRadiusPx,
     isWaiting,
     onProjectFrame,
   });
@@ -344,6 +350,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
     painDisposition,
     reviewSettled,
     abstractGenEnabled,
+    blurRadiusPx,
     isWaiting,
     onProjectFrame,
   };
@@ -493,6 +500,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
             uOpacity: { value: 0.0 },
             uLayer: { value: layerVal },
             uHasPhoto: { value: 0.0 },
+            uBlurRadius: { value: 7.0 },
             uPhotoTex: { value: dummyTex },
           },
         });
@@ -784,6 +792,8 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
         entry.targetSensory = sensoryNorm;
         entry.targetOpacity = opacity;
 
+        entry.frontMat.uniforms.uBlurRadius.value =
+          typeof orb.imageBlurPx === 'number' ? orb.imageBlurPx : st.blurRadiusPx;
         // Bind photo texture directly into 3D GLSL horizontal motion-blur shader
         const imgUrl = orb.photo?.dataUrl || (st.abstractGenEnabled ? orb.abstractImageUrl : undefined);
         if (imgUrl && !isReleased) {

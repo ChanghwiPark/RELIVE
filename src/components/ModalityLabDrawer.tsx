@@ -663,7 +663,7 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
             <span>Blur Radius: {config.visual.blurRadiusPx}px</span>
             <input
               type="range"
-              min={2}
+              min={0}
               max={18}
               step={1}
               value={config.visual.blurRadiusPx}

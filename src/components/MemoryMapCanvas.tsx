@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { MemoryOrb, MemoryValence } from '../types/memory';
 import type { ModalityConfig } from '../modalities/config';
@@ -17,6 +16,8 @@ interface MemoryMapCanvasProps {
   onMoveOrb3D?: (orbId: string, pos3d: { x: number; y: number; z: number }, nextValence?: MemoryValence) => void;
   onStartJourney: (fromOrb?: MemoryOrb) => void;
   onGenerateAbstract: (orb: MemoryOrb) => void;
+  onRemoveOrbImage?: (orb: MemoryOrb) => void;
+  onChangeOrbImageBlur?: (orbId: string, blurPx: number) => void;
   onDivingOrbChange?: (orbId: string | null) => void;
   onDrag3DPreviewChange?: (preview: Drag3DPreview | null) => void;
   cameraOrbit?: CameraOrbit3D;
@@ -43,6 +44,8 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
   onMoveOrb3D,
   onStartJourney,
   onGenerateAbstract,
+  onRemoveOrbImage,
+  onChangeOrbImageBlur,
   onDivingOrbChange,
   onDrag3DPreviewChange,
   cameraOrbit,
@@ -51,6 +54,7 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
 }) => {
   const { t, locale } = useI18n();
   const [divingOrbId, setDivingOrbId] = useState<string | null>(null);
+  const [blurSliderOrbId, setBlurSliderOrbId] = useState<string | null>(null);
   const [chapterBloomText, setChapterBloomText] = useState<string | null>(null);
   const [draggingOrbId, setDraggingOrbId] = useState<string | null>(null);
   const [isOrbiting, setIsOrbiting] = useState(false);
@@ -450,54 +454,223 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
                 {isRichlyFilled && (
                   <div className={`trace-complete-hairline ${orb.valence === 'pain' ? 'pain-line' : ''}`} />
                 )}
+                {!isDraggingThis && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '8px',
+                      right: '8px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      zIndex: 5,
+                    }}
+                  >
+                    {config.visual.abstractGenEnabled &&
+                      !orb.photo &&
+                      (generatingAbstractForId === orb.id || (isSelected && Boolean(orb.abstractImageUrl))) && (
+                        <button
+                          type="button"
+                          disabled={generatingAbstractForId === orb.id}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onGenerateAbstract(orb);
+                          }}
+                          title={
+                            generatingAbstractForId === orb.id
+                              ? t.workspace.generatingAbstract
+                              : '이미지 새로 만들기'
+                          }
+                          aria-label="이미지 새로 만들기"
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255, 255, 255, 0.22)',
+                            background: 'rgba(18, 16, 14, 0.6)',
+                            backdropFilter: 'blur(6px)',
+                            color: 'rgba(255, 255, 255, 0.88)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: 0,
+                            cursor: generatingAbstractForId === orb.id ? 'default' : 'pointer',
+                            opacity: generatingAbstractForId === orb.id ? 0.68 : 0.92,
+                            transition: 'opacity 0.2s ease, transform 0.2s ease',
+                          }}
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            {/* Picture frame (top-left & bottom-left) */}
+                            <path d="M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6" />
+                            <circle cx="8.5" cy="8.5" r="1.5" />
+                            <path d="M3 16l4.2-4.2a1.5 1.5 0 0 1 2.1 0L12 14.5" />
+                            {/* Refresh arrow at bottom-right corner */}
+                            <g
+                              style={
+                                generatingAbstractForId === orb.id
+                                  ? {
+                                      transformOrigin: '18.5px 18.5px',
+                                      animation: 'spin 1.1s linear infinite',
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <path d="M21 15v3.5h-3.5" />
+                              <path d="M21 18.5a3.5 3.5 0 1 1-1.1-2.55" />
+                            </g>
+                          </svg>
+                        </button>
+                      )}
+                    {isSelected &&
+                      onChangeOrbImageBlur &&
+                      Boolean(orb.photo || (config.visual.abstractGenEnabled && orb.abstractImageUrl)) && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBlurSliderOrbId((cur) => (cur === orb.id ? null : orb.id));
+                          }}
+                          title="이미지 블러 조절"
+                          aria-label="이미지 블러 조절"
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '8px',
+                            border:
+                              blurSliderOrbId === orb.id
+                                ? '1px solid rgba(255, 240, 210, 0.55)'
+                                : '1px solid rgba(255, 255, 255, 0.22)',
+                            background:
+                              blurSliderOrbId === orb.id
+                                ? 'rgba(42, 34, 24, 0.78)'
+                                : 'rgba(18, 16, 14, 0.6)',
+                            backdropFilter: 'blur(6px)',
+                            color: 'rgba(255, 255, 255, 0.88)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: 0,
+                            cursor: 'pointer',
+                            opacity: 0.92,
+                            transition: 'opacity 0.2s ease, border-color 0.2s ease',
+                          }}
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.9"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+                          </svg>
+                        </button>
+                      )}
+                    {isSelected &&
+                      onRemoveOrbImage &&
+                      generatingAbstractForId !== orb.id &&
+                      Boolean(orb.photo || (config.visual.abstractGenEnabled && orb.abstractImageUrl)) && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBlurSliderOrbId(null);
+                            onRemoveOrbImage(orb);
+                          }}
+                          title="이미지 지우기"
+                          aria-label="이미지 지우기"
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255, 255, 255, 0.22)',
+                            background: 'rgba(18, 16, 14, 0.6)',
+                            backdropFilter: 'blur(6px)',
+                            color: 'rgba(255, 255, 255, 0.85)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: 0,
+                            cursor: 'pointer',
+                            opacity: 0.9,
+                            transition: 'opacity 0.2s ease',
+                          }}
+                        >
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M18 6 6 18" />
+                            <path d="m6 6 12 12" />
+                          </svg>
+                        </button>
+                      )}
+                  </div>
+                )}
                 {!isDraggingThis &&
-                  config.visual.abstractGenEnabled &&
-                  !orb.photo &&
-                  (generatingAbstractForId === orb.id || (isSelected && Boolean(orb.abstractImageUrl))) && (
-                    <button
-                      type="button"
-                      disabled={generatingAbstractForId === orb.id}
+                  isSelected &&
+                  blurSliderOrbId === orb.id &&
+                  onChangeOrbImageBlur &&
+                  Boolean(orb.photo || (config.visual.abstractGenEnabled && orb.abstractImageUrl)) && (
+                    <div
                       onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onGenerateAbstract(orb);
-                      }}
-                      title={
-                        generatingAbstractForId === orb.id
-                          ? t.workspace.generatingAbstract
-                          : '이미지 새로 만들기'
-                      }
-                      aria-label="이미지 새로 만들기"
+                      onClick={(e) => e.stopPropagation()}
                       style={{
                         position: 'absolute',
-                        top: '8px',
+                        top: '42px',
                         right: '8px',
-                        width: '24px',
-                        height: '24px',
-                        borderRadius: '999px',
-                        border: '1px solid rgba(255, 255, 255, 0.22)',
-                        background: 'rgba(18, 16, 14, 0.56)',
-                        backdropFilter: 'blur(6px)',
-                        color: 'rgba(255, 255, 255, 0.85)',
-                        display: 'inline-flex',
+                        zIndex: 6,
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid rgba(255, 255, 255, 0.18)',
+                        background: 'rgba(16, 14, 12, 0.78)',
+                        backdropFilter: 'blur(8px)',
+                        display: 'flex',
                         alignItems: 'center',
-                        justifyContent: 'center',
-                        padding: 0,
-                        cursor: generatingAbstractForId === orb.id ? 'default' : 'pointer',
-                        opacity: generatingAbstractForId === orb.id ? 0.65 : 0.9,
-                        transition: 'opacity 0.2s ease, transform 0.2s ease',
-                        zIndex: 5,
+                        gap: '8px',
+                        fontSize: '11px',
+                        color: 'rgba(255, 255, 255, 0.85)',
+                        whiteSpace: 'nowrap',
                       }}
                     >
-                      <RefreshCw
-                        size={11}
-                        style={
-                          generatingAbstractForId === orb.id
-                            ? { animation: 'spin 1.1s linear infinite' }
-                            : undefined
-                        }
+                      <span>흐림</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={18}
+                        step={1}
+                        value={typeof orb.imageBlurPx === 'number' ? orb.imageBlurPx : config.visual.blurRadiusPx}
+                        onChange={(e) => onChangeOrbImageBlur(orb.id, Number(e.target.value))}
+                        style={{ width: '78px', accentColor: '#e8d7bc', cursor: 'pointer' }}
                       />
-                    </button>
+                      <span style={{ minWidth: '24px', textAlign: 'right', opacity: 0.8 }}>
+                        {typeof orb.imageBlurPx === 'number' ? orb.imageBlurPx : config.visual.blurRadiusPx}px
+                      </span>
+                    </div>
                   )}
               </div>
 
