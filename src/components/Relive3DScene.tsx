@@ -792,8 +792,7 @@ export const Relive3DScene: React.FC<Relive3DSceneProps> = ({
         entry.targetSensory = sensoryNorm;
         entry.targetOpacity = opacity;
 
-        entry.frontMat.uniforms.uBlurRadius.value =
-          typeof orb.imageBlurPx === 'number' ? orb.imageBlurPx : st.blurRadiusPx;
+        entry.frontMat.uniforms.uBlurRadius.value = st.blurRadiusPx;
         // Bind photo texture directly into 3D GLSL horizontal motion-blur shader
         const imgUrl = orb.photo?.dataUrl || (st.abstractGenEnabled ? orb.abstractImageUrl : undefined);
         if (imgUrl && !isReleased) {

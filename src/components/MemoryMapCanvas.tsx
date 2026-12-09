@@ -17,7 +17,6 @@ interface MemoryMapCanvasProps {
   onStartJourney: (fromOrb?: MemoryOrb) => void;
   onGenerateAbstract: (orb: MemoryOrb) => void;
   onRemoveOrbImage?: (orb: MemoryOrb) => void;
-  onChangeOrbImageBlur?: (orbId: string, blurPx: number) => void;
   onDivingOrbChange?: (orbId: string | null) => void;
   onDrag3DPreviewChange?: (preview: Drag3DPreview | null) => void;
   cameraOrbit?: CameraOrbit3D;
@@ -45,7 +44,6 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
   onStartJourney,
   onGenerateAbstract,
   onRemoveOrbImage,
-  onChangeOrbImageBlur,
   onDivingOrbChange,
   onDrag3DPreviewChange,
   cameraOrbit,
@@ -54,7 +52,6 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
 }) => {
   const { t, locale } = useI18n();
   const [divingOrbId, setDivingOrbId] = useState<string | null>(null);
-  const [blurSliderOrbId, setBlurSliderOrbId] = useState<string | null>(null);
   const [chapterBloomText, setChapterBloomText] = useState<string | null>(null);
   const [draggingOrbId, setDraggingOrbId] = useState<string | null>(null);
   const [isOrbiting, setIsOrbiting] = useState(false);
@@ -533,56 +530,6 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
                         </button>
                       )}
                     {isSelected &&
-                      onChangeOrbImageBlur &&
-                      Boolean(orb.photo || (config.visual.abstractGenEnabled && orb.abstractImageUrl)) && (
-                        <button
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setBlurSliderOrbId((cur) => (cur === orb.id ? null : orb.id));
-                          }}
-                          title="이미지 블러 조절"
-                          aria-label="이미지 블러 조절"
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '8px',
-                            border:
-                              blurSliderOrbId === orb.id
-                                ? '1px solid rgba(255, 240, 210, 0.55)'
-                                : '1px solid rgba(255, 255, 255, 0.22)',
-                            background:
-                              blurSliderOrbId === orb.id
-                                ? 'rgba(42, 34, 24, 0.78)'
-                                : 'rgba(18, 16, 14, 0.6)',
-                            backdropFilter: 'blur(6px)',
-                            color: 'rgba(255, 255, 255, 0.88)',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            padding: 0,
-                            cursor: 'pointer',
-                            opacity: 0.92,
-                            transition: 'opacity 0.2s ease, border-color 0.2s ease',
-                          }}
-                        >
-                          <svg
-                            width="14"
-                            height="14"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.9"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
-                          </svg>
-                        </button>
-                      )}
-                    {isSelected &&
                       onRemoveOrbImage &&
                       generatingAbstractForId !== orb.id &&
                       Boolean(orb.photo || (config.visual.abstractGenEnabled && orb.abstractImageUrl)) && (
@@ -591,7 +538,6 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setBlurSliderOrbId(null);
                             onRemoveOrbImage(orb);
                           }}
                           title="이미지 지우기"
@@ -631,47 +577,6 @@ export const MemoryMapCanvas: React.FC<MemoryMapCanvasProps> = ({
                       )}
                   </div>
                 )}
-                {!isDraggingThis &&
-                  isSelected &&
-                  blurSliderOrbId === orb.id &&
-                  onChangeOrbImageBlur &&
-                  Boolean(orb.photo || (config.visual.abstractGenEnabled && orb.abstractImageUrl)) && (
-                    <div
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => e.stopPropagation()}
-                      style={{
-                        position: 'absolute',
-                        top: '42px',
-                        right: '8px',
-                        zIndex: 6,
-                        padding: '6px 10px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(255, 255, 255, 0.18)',
-                        background: 'rgba(16, 14, 12, 0.78)',
-                        backdropFilter: 'blur(8px)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        fontSize: '11px',
-                        color: 'rgba(255, 255, 255, 0.85)',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      <span>흐림</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={18}
-                        step={1}
-                        value={typeof orb.imageBlurPx === 'number' ? orb.imageBlurPx : config.visual.blurRadiusPx}
-                        onChange={(e) => onChangeOrbImageBlur(orb.id, Number(e.target.value))}
-                        style={{ width: '78px', accentColor: '#e8d7bc', cursor: 'pointer' }}
-                      />
-                      <span style={{ minWidth: '24px', textAlign: 'right', opacity: 0.8 }}>
-                        {typeof orb.imageBlurPx === 'number' ? orb.imageBlurPx : config.visual.blurRadiusPx}px
-                      </span>
-                    </div>
-                  )}
               </div>
 
               <div

@@ -16,7 +16,8 @@ interface JourneyStageProps {
   config: ModalityConfig;
   isPaused: boolean;
   onRest: () => void;
-  onQuit: () => void;
+  onResume: () => void;
+  onQuit: (alreadyFaded?: boolean) => void;
   onComplete: () => void;
 }
 
@@ -155,6 +156,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
   config,
   isPaused,
   onRest,
+  onResume,
   onQuit,
   onComplete,
 }) => {
@@ -174,6 +176,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [caption, setCaption] = useState('');
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [lightTransitionType, setLightTransitionType] = useState<LightTransitionType>('mist-dissolve');
   const [lightTransitionKey, setLightTransitionKey] = useState<string>('intro');
   const [pulseBoost, setPulseBoost] = useState(0);
@@ -368,14 +371,18 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
   };
 
   const handleConfirmStop = async () => {
+    if (isStopping) return;
     cancelledRef.current = true;
     setConfirmStopOpen(false);
-    await narrationEngine.fadeOutAndStop(800);
-    await soundscapeEngine.fadeOutAllAndStop(1.5);
+    setIsStopping(true);
+    await Promise.all([
+      narrationEngine.fadeOutAndStop(1000),
+      soundscapeEngine.fadeOutAllAndStop(1.5),
+    ]);
     if (document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
     }
-    onQuit();
+    onQuit(true);
   };
 
   // Main Stage 3 Reverse-Playback Director
@@ -718,6 +725,40 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       >
         {t.safety.escHint}
       </div>
+
+      {/* In-Fullscreen Rest Overlay ("쉬기") so it stays visible above Browser Fullscreen Top Layer */}
+      {isPaused && !isStopping && (
+        <div
+          className="rest-overlay"
+          style={{ zIndex: 240 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="serif-italic" style={{ fontSize: '34px', lineHeight: 1.3 }}>
+            {t.safety.restTitle}
+          </div>
+          <div style={{ fontSize: '15px', color: 'var(--ink-soft)' }}>{t.safety.restSub}</div>
+          <button
+            type="button"
+            className="glass-pill primary"
+            onClick={onResume}
+            style={{ padding: '12px 28px' }}
+          >
+            {t.safety.resume}
+          </button>
+        </div>
+      )}
+
+      {/* Immediate Smooth Fade-Out Feedback ("그만하기") inside Fullscreen Top Layer */}
+      {isStopping && (
+        <div
+          className="quit-fade-overlay"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="serif-italic" style={{ fontSize: '26px', lineHeight: 1.55, whiteSpace: 'pre-line' }}>
+            {t.safety.quitFadeMsg}
+          </div>
+        </div>
+      )}
 
       {/* Gentle Stop Confirmation Modal ("정말 멈출까요?") */}
       {confirmStopOpen && (

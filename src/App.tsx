@@ -1642,20 +1642,6 @@ const ReliveAppInner: React.FC = () => {
     }
   };
 
-  // Adjust per-memory image blur radius (0..18px) and persist
-  const handleChangeOrbImageBlur = async (orbId: string, blurPx: number) => {
-    const latest = currentSessionRef.current;
-    if (!latest) return;
-    const clamped = Math.max(0, Math.min(18, Math.round(blurPx)));
-    const nextOrbs = latest.orbs.map((o) => (o.id === orbId ? { ...o, imageBlurPx: clamped } : o));
-    const updated = { ...latest, orbs: nextOrbs };
-    currentSessionRef.current = updated;
-    setCurrentSession(updated);
-    if (updated.relationshipLabel) {
-      persistCurrentSession(updated).catch(() => {});
-    }
-  };
-
   // Remove uploaded photo or generated trigger image from a memory orb (without re-triggering auto-gen)
   const handleRemoveOrbImage = async (orb: MemoryOrb) => {
     autoGenAttemptedRef.current.add(orb.id);
@@ -1735,14 +1721,16 @@ const ReliveAppInner: React.FC = () => {
   };
 
   // Always-available Safety: Quit (그만하기) — smooth 1.5s fade out
-  const handleQuit = async () => {
+  const handleQuit = async (alreadyFaded = false) => {
     setIsResting(false);
-    setIsQuittingFade(true);
-    await Promise.all([narrationEngine.fadeOutAndStop(1000), soundscapeEngine.fadeOutAllAndStop(1.5)]);
-    if (document.fullscreenElement) {
-      await document.exitFullscreen().catch(() => {});
+    if (!alreadyFaded) {
+      setIsQuittingFade(true);
+      await Promise.all([narrationEngine.fadeOutAndStop(1000), soundscapeEngine.fadeOutAllAndStop(1.5)]);
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setIsQuittingFade(false);
     }
-    setIsQuittingFade(false);
 
     if (currentSession && currentSession.orbs.length > 0) {
       await persistCurrentSession(currentSession);
@@ -1830,7 +1818,10 @@ const ReliveAppInner: React.FC = () => {
             <feGaussianBlur in="SourceGraphic" stdDeviation="38 3.2" />
           </filter>
           <filter id="motion-blur-photo" x="-30%" y="-20%" width="160%" height="140%">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="16 1.8" />
+            <feGaussianBlur
+              in="SourceGraphic"
+              stdDeviation={`${(config.visual.blurRadiusPx * 2.25).toFixed(1)} ${(config.visual.blurRadiusPx * 0.26).toFixed(1)}`}
+            />
           </filter>
           <filter id="motion-blur-bg" x="-20%" y="-10%" width="140%" height="120%">
             <feGaussianBlur in="SourceGraphic" stdDeviation="44 5" />
@@ -1952,7 +1943,6 @@ const ReliveAppInner: React.FC = () => {
             onStartJourney={() => handleStartJourney()}
             onGenerateAbstract={handleGenerateAbstract}
             onRemoveOrbImage={handleRemoveOrbImage}
-            onChangeOrbImageBlur={handleChangeOrbImageBlur}
             onDivingOrbChange={setDivingOrbId}
             onDrag3DPreviewChange={setDrag3DPreview}
             cameraOrbit={cameraOrbit}
@@ -1991,6 +1981,7 @@ const ReliveAppInner: React.FC = () => {
           config={config}
           isPaused={isResting}
           onRest={handleRest}
+          onResume={handleResume}
           onQuit={handleQuit}
           onComplete={handleJourneyComplete}
         />
@@ -2060,8 +2051,8 @@ const ReliveAppInner: React.FC = () => {
         />
       )}
 
-      {/* Always-available Rest Overlay ("쉬기") */}
-      {isResting && (
+      {/* Always-available Rest Overlay ("쉬기") — Stage 3 renders its own inside Fullscreen Top Layer */}
+      {isResting && screen !== 'journey' && (
         <div className="rest-overlay">
           <div className="serif-italic" style={{ fontSize: '34px', lineHeight: 1.3 }}>
             {t.safety.restTitle}
@@ -2075,7 +2066,7 @@ const ReliveAppInner: React.FC = () => {
 
       {/* Smooth 1.5s Fade-Out Overlay ("그만하기") */}
       {isQuittingFade && (
-        <div className="rest-overlay">
+        <div className="quit-fade-overlay">
           <div className="serif-italic" style={{ fontSize: '26px', lineHeight: 1.55, whiteSpace: 'pre-line' }}>
             {t.safety.quitFadeMsg}
           </div>

@@ -225,12 +225,38 @@ class SoundscapeEngine {
     this.masterGain.gain.setTargetAtTime(Math.max(0, Math.min(1, vol)), t, 0.15);
   }
 
-  suspend() {
-    this.ctx?.suspend().catch(() => {});
+  private suspendTimer: number | null = null;
+  private preSuspendMasterGain = 0.85;
+
+  suspend(fadeSec = 0.85) {
+    if (!this.ctx || !this.masterGain) return;
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
+    const cur = this.masterGain.gain.value;
+    if (cur > 0.05) this.preSuspendMasterGain = cur;
+    this.rampGain(this.masterGain, 0.0001, fadeSec);
+    this.suspendTimer = window.setTimeout(() => {
+      this.suspendTimer = null;
+      this.ctx?.suspend().catch(() => {});
+    }, Math.round(fadeSec * 1000) + 40);
   }
 
-  resume() {
-    this.ctx?.resume().catch(() => {});
+  resume(fadeSec = 1.0) {
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
+    if (!this.ctx || !this.masterGain) return;
+    this.ctx
+      .resume()
+      .then(() => {
+        if (this.masterGain) {
+          this.rampGain(this.masterGain, this.preSuspendMasterGain || 0.85, fadeSec);
+        }
+      })
+      .catch(() => {});
   }
 
   private rampGain(gain: GainNode, target: number, sec: number) {

@@ -974,7 +974,25 @@ textarea::placeholder {
   gap: 24px;
   text-align: center;
   padding: 32px;
-  animation: fi 0.45s ease both;
+  animation: fi 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.quit-fade-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  background: rgba(12, 10, 8, 0.96);
+  backdrop-filter: blur(32px);
+  -webkit-backdrop-filter: blur(32px);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  text-align: center;
+  padding: 32px;
+  animation: fi 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* ---------- Stage 3 Fullscreen Closed-Eye Light Wash ---------- */

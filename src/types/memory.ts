@@ -73,8 +73,6 @@ export interface MemoryOrb {
   audio?: UploadedAudio;
   /** Optional experimental AI abstract wash image (only when enabled in Modality Lab) */
   abstractImageUrl?: string;
-  /** Optional per-memory image blur override in px (0..18; falls back to Modality Lab blurRadiusPx) */
-  imageBlurPx?: number;
   /** User-placed 3D graph coordinates in the spatial memory map */
   pos3d?: { x: number; y: number; z: number };
   painDisposition?: PainDisposition;
