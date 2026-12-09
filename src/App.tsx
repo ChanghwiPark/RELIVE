@@ -1,0 +1,1734 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { I18nProvider, useI18n } from './i18n';
+import type {
+  AppScreen,
+  ChatMessage,
+  MemoryMapSession,
+  MemoryOrb,
+  PainDisposition,
+  SensoryCue,
+  SoundSpatial,
+} from './types/memory';
+import { loadModalityConfig, saveModalityConfig, type ModalityConfig } from './modalities/config';
+import { soundscapeEngine } from './modalities/soundscape';
+import { inferSoundKeyFromText } from './modalities/sensoryTranslation';
+import { narrationEngine } from './modalities/narration';
+import {
+  analyzeUploadedAudio,
+  analyzeUploadedPhoto,
+  runConversationTurn,
+  runConversationTurnStream,
+} from './modalities/llm';
+import { realtimeVoiceEngine, type RealtimeStatus } from './modalities/realtimeVoice';
+import { generateAbstractImageForOrb } from './modalities/visual';
+import { resolveSceneGradientVars } from './modalities/sceneGradient';
+import { deleteSession, listSessions, saveSession } from './storage/db';
+import { createArchiveDemoSessions, createJisuDemoSession } from './storage/demoSeed';
+import { TopBar } from './components/TopBar';
+import { StartScreen } from './components/StartScreen';
+import { MemoryMapCanvas } from './components/MemoryMapCanvas';
+import { VoiceOverlayDock } from './components/VoiceOverlayDock';
+import { JourneyStage } from './components/JourneyStage';
+import { ReviewMapScreen } from './components/ReviewMapScreen';
+import { ArchiveScreen } from './components/ArchiveScreen';
+import { ModalityLabDrawer } from './components/ModalityLabDrawer';
+import { Relive3DScene, type CameraOrbit3D, type Drag3DPreview, type Projected3DOrb } from './components/Relive3DScene';
+
+function uid(prefix: string) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function decodeAudioDuration(dataUrl: string): Promise<number> {
+  try {
+    const res = await fetch(dataUrl);
+    const arr = await res.arrayBuffer();
+    const ctx =
+      soundscapeEngine.getAudioContext() ||
+      new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+    const buf = await ctx.decodeAudioData(arr);
+    return buf.duration || 10;
+  } catch {
+    return 10;
+  }
+}
+
+const ReliveAppInner: React.FC = () => {
+  const { t, locale } = useI18n();
+  const [screen, setScreen] = useState<AppScreen>('start');
+  const [config, setConfig] = useState<ModalityConfig>(() => loadModalityConfig());
+  const [sessions, setSessions] = useState<MemoryMapSession[]>([]);
+  const [currentSession, setCurrentSession] = useState<MemoryMapSession | null>(null);
+  const [focusedOrbId, setFocusedOrbId] = useState<string | null>(null);
+
+  const [isThinking, setIsThinking] = useState(false);
+  const [isAiSpeaking, setIsAiSpeaking] = useState(false);
+  const [previewingSoundLabel, setPreviewingSoundLabel] = useState<string | null>(null);
+  const [isResting, setIsResting] = useState(false);
+  const [isQuittingFade, setIsQuittingFade] = useState(false);
+  const [labOpen, setLabOpen] = useState(false);
+  const [generatingAbstractForId, setGeneratingAbstractForId] = useState<string | null>(null);
+  const [bannerToast, setBannerToast] = useState<string | null>(null);
+  const [isChapterTransitioning, setIsChapterTransitioning] = useState(false);
+  const [streamingAiText, setStreamingAiText] = useState('');
+  const [lastTurnLatencyMs, setLastTurnLatencyMs] = useState<number | null>(null);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('disconnected');
+  const [realtimeUserTalking, setRealtimeUserTalking] = useState(false);
+  const [realtimeUserTranscript, setRealtimeUserTranscript] = useState('');
+  const [divingOrbId, setDivingOrbId] = useState<string | null>(null);
+  const [drag3DPreview, setDrag3DPreview] = useState<Drag3DPreview | null>(null);
+  const [cameraOrbit, setCameraOrbit] = useState<CameraOrbit3D>({ yaw: 0, pitch: 0, zoom: 1 });
+  const [reviewSettled, setReviewSettled] = useState(false);
+
+  const currentSessionRef = useRef<MemoryMapSession | null>(null);
+  const focusedOrbIdRef = useRef<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const sentenceSpeakerRef = useRef<{ cancel: () => void } | null>(null);
+  currentSessionRef.current = currentSession;
+  focusedOrbIdRef.current = focusedOrbId;
+
+  const projectedListenerRef = useRef<((p: Record<string, Projected3DOrb>) => void) | null>(null);
+  const registerProjectedListener = useCallback(
+    (fn: ((p: Record<string, Projected3DOrb>) => void) | null) => {
+      projectedListenerRef.current = fn;
+    },
+    []
+  );
+  const handleProjectFrame = useCallback((p: Record<string, Projected3DOrb>) => {
+    projectedListenerRef.current?.(p);
+  }, []);
+
+  // Load saved archive on startup; auto-seed curated example memories & sync legacy demo titles
+  useEffect(() => {
+    const SEED_FLAG = 'relive_demo_seeded_v2';
+    const DEMO_TITLE_MIGRATION: Record<string, string> = {
+      '비 오는 날의 기억들': '4년 만난 전 연인과의 기억',
+      '멀어진 친구와의 계절': '멀어진 대학 동기와의 기억',
+      '여름날 마루의 기억': '어린 시절 가족과의 기억',
+    };
+    listSessions().then(async (existing) => {
+      let mutated = false;
+      for (const s of existing) {
+        const nextTitle = DEMO_TITLE_MIGRATION[s.title];
+        if (nextTitle) {
+          await saveSession({ ...s, title: nextTitle });
+          mutated = true;
+        }
+      }
+      if (!localStorage.getItem(SEED_FLAG)) {
+        const demos = createArchiveDemoSessions(locale);
+        const existingIds = new Set(existing.map((s) => s.id));
+        const toAdd = demos.filter((d) => !existingIds.has(d.id));
+        for (const d of toAdd) {
+          await saveSession(d);
+          mutated = true;
+        }
+        localStorage.setItem(SEED_FLAG, '1');
+      }
+      setSessions(mutated ? await listSessions() : existing);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist config changes
+  const handleConfigChange = useCallback((next: ModalityConfig) => {
+    setConfig(next);
+    saveModalityConfig(next);
+    soundscapeEngine.setMasterVolume(next.soundscape.masterVolume);
+  }, []);
+
+  // Ensure Web AudioContext is unlocked on any user gesture (even when opening from Archive directly)
+  useEffect(() => {
+    const unlock = () => {
+      soundscapeEngine.init(false).catch(() => {});
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    return () => window.removeEventListener('pointerdown', unlock);
+  }, []);
+
+  // Warm, quiet ambient sound bed during Stage 1 & 2 recall so the space never feels starkly silent
+  useEffect(() => {
+    if (screen === 'workspace' && !isResting) {
+      soundscapeEngine.startWorkspaceBed(2.6).catch(() => {});
+    } else {
+      soundscapeEngine.stopWorkspaceBed(1.2);
+    }
+  }, [screen, isResting]);
+
+  // Gently duck the workspace ambient bed whenever AI speaks or a sound/recording preview plays
+  useEffect(() => {
+    if (screen === 'workspace') {
+      soundscapeEngine.duckWorkspaceBed(isAiSpeaking || Boolean(previewingSoundLabel));
+    }
+  }, [screen, isAiSpeaking, previewingSoundLabel]);
+
+  // Keyboard shortcut Ctrl+Shift+L for Modality Lab
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setLabOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setBannerToast(msg);
+    window.setTimeout(() => {
+      setBannerToast((curr) => (curr === msg ? null : curr));
+    }, 3600);
+  }, []);
+
+  const persistCurrentSession = useCallback(async (updated: MemoryMapSession) => {
+    setCurrentSession(updated);
+    await saveSession(updated);
+    const all = await listSessions();
+    setSessions(all);
+  }, []);
+
+  const aiInterruptedRef = useRef(false);
+  const recordingPreviewStopRef = useRef<(() => void) | null>(null);
+
+  const speakAi = useCallback(
+    async (text: string) => {
+      aiInterruptedRef.current = false;
+      setIsAiSpeaking(true);
+      try {
+        await narrationEngine.speak(text, config, locale);
+      } finally {
+        setIsAiSpeaking(false);
+      }
+    },
+    [config, locale]
+  );
+
+  // Immediately stop AI speech, TTS queue, Realtime WebRTC, & sound preview on barge-in.
+  // NOTE: Keep any in-flight SSE metadata stream alive quietly in background so newMemory/cues are NEVER lost!
+  const handleInterruptAi = useCallback(() => {
+    aiInterruptedRef.current = true;
+    sentenceSpeakerRef.current?.cancel();
+    sentenceSpeakerRef.current = null;
+    realtimeVoiceEngine.interrupt();
+    narrationEngine.stop();
+    recordingPreviewStopRef.current?.();
+    recordingPreviewStopRef.current = null;
+    soundscapeEngine.stopPreview();
+    setStreamingAiText('');
+    setPreviewingSoundLabel(null);
+    setIsAiSpeaking(false);
+    setIsThinking(false);
+  }, []);
+
+  // Option 2: Native Speech-to-Speech via OpenAI Realtime WebRTC lifecycle
+  useEffect(() => {
+    const shouldConnect =
+      screen === 'workspace' &&
+      config.voicePipeline.mode === 'realtime-webrtc' &&
+      Boolean(currentSessionRef.current);
+
+    if (!shouldConnect) {
+      realtimeVoiceEngine.disconnect();
+      setRealtimeStatus('disconnected');
+      setRealtimeUserTalking(false);
+      setRealtimeUserTranscript('');
+      return;
+    }
+
+    let cancelled = false;
+
+    const connectRealtime = async () => {
+      narrationEngine.stop();
+      setIsAiSpeaking(false);
+      const { micGranted } = await soundscapeEngine.init(true);
+      const stream = soundscapeEngine.getMicStream();
+      if (cancelled || !micGranted || !stream || !currentSessionRef.current) {
+        if (!cancelled) {
+          setRealtimeStatus('error');
+          showToast(
+            locale === 'ko'
+              ? '마이크 권한이 없어 Realtime WebRTC를 시작하지 못했어요.'
+              : 'Microphone access is required for Realtime WebRTC.'
+          );
+        }
+        return;
+      }
+
+      const ok = await realtimeVoiceEngine.connect({
+        config,
+        locale,
+        relationshipLabel: currentSessionRef.current.relationshipLabel,
+        orbs: currentSessionRef.current.orbs,
+        micStream: stream,
+        callbacks: {
+          onStatusChange: (st, err) => {
+            if (cancelled) return;
+            setRealtimeStatus(st);
+            if (st === 'error' && err) {
+              showToast(
+                locale === 'ko'
+                  ? `Realtime WebRTC 연결 실패 (${err.slice(0, 60)})`
+                  : `Realtime WebRTC failed (${err.slice(0, 60)})`
+              );
+            }
+          },
+          onUserSpeechStart: () => {
+            if (cancelled) return;
+            soundscapeEngine.stopPreview();
+            setPreviewingSoundLabel(null);
+            setRealtimeUserTalking(true);
+            setRealtimeUserTranscript('');
+            setStreamingAiText('');
+          },
+          onUserSpeechStop: () => {
+            if (cancelled) return;
+            setRealtimeUserTalking(false);
+          },
+          onUserTranscript: (txt) => {
+            if (cancelled || !currentSessionRef.current) return;
+            setRealtimeUserTranscript(txt);
+            const sess = currentSessionRef.current;
+            const userMsg: ChatMessage = {
+              id: uid('msg'),
+              role: 'user',
+              text: txt,
+              timestamp: Date.now(),
+              orbId: focusedOrbIdRef.current || undefined,
+            };
+            const updated = { ...sess, messages: [...sess.messages, userMsg] };
+            currentSessionRef.current = updated;
+            setCurrentSession(updated);
+            if (updated.relationshipLabel) persistCurrentSession(updated).catch(() => {});
+          },
+          onAiSpeakingChange: (speaking) => {
+            if (cancelled) return;
+            setIsAiSpeaking(speaking);
+            if (!speaking) setRealtimeUserTranscript('');
+          },
+          onAiTranscriptDelta: (partial) => {
+            if (cancelled) return;
+            setStreamingAiText(partial);
+          },
+          onAiTranscriptDone: (finalText) => {
+            if (cancelled || !currentSessionRef.current) return;
+            setStreamingAiText('');
+            const sess = currentSessionRef.current;
+            const aiMsg: ChatMessage = {
+              id: uid('msg'),
+              role: 'ai',
+              text: finalText,
+              timestamp: Date.now(),
+              orbId: focusedOrbIdRef.current || undefined,
+            };
+            const updated = { ...sess, messages: [...sess.messages, aiMsg] };
+            currentSessionRef.current = updated;
+            setCurrentSession(updated);
+            if (updated.relationshipLabel) persistCurrentSession(updated).catch(() => {});
+          },
+          onLatencyMeasured: (ms) => {
+            if (!cancelled) setLastTurnLatencyMs(ms);
+          },
+          onToolCall: async (name, args) => {
+            const sess = currentSessionRef.current;
+            if (!sess) return { ok: false };
+
+            if (name === 'identify_person') {
+              const label = String(args.label || '').trim();
+              const title = String(args.title || `${label}의 기억`).trim();
+              const relType = (args.type as MemoryMapSession['relationshipType']) || 'other';
+              if (label) {
+                const updated: MemoryMapSession = {
+                  ...sess,
+                  relationshipType: relType,
+                  relationshipLabel: label,
+                  title,
+                };
+                currentSessionRef.current = updated;
+                setCurrentSession(updated);
+                persistCurrentSession(updated).catch(() => {});
+              }
+              return { ok: true, label, title };
+            }
+
+            if (name === 'create_memory_trace') {
+              const minOrder = sess.orbs.length ? Math.min(...sess.orbs.map((o) => o.orderIndex)) : 1;
+              const maxOrder = sess.orbs.length ? Math.max(...sess.orbs.map((o) => o.orderIndex)) : 0;
+              const hint = String(args.orderHint || 'middle');
+              const orderIndex =
+                hint === 'earlier'
+                  ? minOrder - 1
+                  : hint === 'recent'
+                    ? maxOrder + 1
+                    : sess.orbs.length
+                      ? (minOrder + maxOrder) / 2
+                      : 0;
+              const rawCues = Array.isArray(args.cues) ? (args.cues as Array<Record<string, unknown>>) : [];
+              const cues: SensoryCue[] = rawCues.map((c) => ({
+                id: uid('cue'),
+                category: (c.category as SensoryCue['category']) || 'feeling',
+                label: String(c.label || ''),
+                detail: c.detail ? String(c.detail) : undefined,
+                soundKey: c.soundKey ? String(c.soundKey) : undefined,
+                bridgeTag: c.soundKey ? String(c.soundKey) : undefined,
+                source: 'user',
+              }));
+              const newOrb: MemoryOrb = {
+                id: uid('orb'),
+                title: String(args.title || '기억의 장면'),
+                periodLabel: String(args.periodLabel || ''),
+                orderIndex,
+                valence: args.valence === 'pain' ? 'pain' : 'good',
+                summary: String(args.summary || ''),
+                wordFragments: Array.isArray(args.wordFragments)
+                  ? args.wordFragments.map((w) => String(w))
+                  : [],
+                cues,
+                createdAt: Date.now(),
+              };
+              const updated = { ...sess, orbs: [...sess.orbs, newOrb] };
+              currentSessionRef.current = updated;
+              focusedOrbIdRef.current = newOrb.id;
+              setFocusedOrbId(newOrb.id);
+              setCurrentSession(updated);
+              if (updated.relationshipLabel) persistCurrentSession(updated).catch(() => {});
+              return { ok: true, orbId: newOrb.id, title: newOrb.title };
+            }
+
+            if (name === 'add_sensory_cues') {
+              const targetId = focusedOrbIdRef.current || sess.orbs[sess.orbs.length - 1]?.id;
+              if (!targetId) return { ok: false };
+              const rawCues = Array.isArray(args.cues) ? (args.cues as Array<Record<string, unknown>>) : [];
+              const addedCues: SensoryCue[] = rawCues.map((c) => ({
+                id: uid('cue'),
+                category: (c.category as SensoryCue['category']) || 'feeling',
+                label: String(c.label || ''),
+                detail: c.detail ? String(c.detail) : undefined,
+                soundKey: c.soundKey ? String(c.soundKey) : undefined,
+                bridgeTag: c.soundKey ? String(c.soundKey) : undefined,
+                source: 'user',
+              }));
+              const addedFrags = Array.isArray(args.wordFragments)
+                ? args.wordFragments.map((w) => String(w))
+                : [];
+              const nextOrbs = sess.orbs.map((o) =>
+                o.id === targetId
+                  ? {
+                      ...o,
+                      cues: [...o.cues, ...addedCues],
+                      wordFragments: Array.from(new Set([...o.wordFragments, ...addedFrags])).slice(0, 8),
+                    }
+                  : o
+              );
+              const updated = { ...sess, orbs: nextOrbs };
+              currentSessionRef.current = updated;
+              setCurrentSession(updated);
+              if (updated.relationshipLabel) persistCurrentSession(updated).catch(() => {});
+              return { ok: true, addedCount: addedCues.length };
+            }
+
+            if (name === 'preview_spatial_sound') {
+              const soundKey = String(args.soundKey || 'rain');
+              const label = String(args.label || soundKey);
+              const spatial: SoundSpatial = {
+                direction: (args.direction as SoundSpatial['direction']) || 'around',
+                distance: (args.distance as SoundSpatial['distance']) || 'mid',
+                volume: typeof args.volume === 'number' ? args.volume : 0.65,
+                role: 'main',
+              };
+              setPreviewingSoundLabel(label);
+              soundscapeEngine
+                .previewCue(
+                  { id: uid('prev'), category: 'sound', label, soundKey, spatial, source: 'user' },
+                  config,
+                  3.8
+                )
+                .then(() => {
+                  window.setTimeout(() => {
+                    setPreviewingSoundLabel((curr) => (curr === label ? null : curr));
+                  }, 3800);
+                })
+                .catch(() => setPreviewingSoundLabel(null));
+              return { ok: true, playing: soundKey };
+            }
+
+            if (name === 'enter_memory_journey') {
+              if (sess.orbs.length > 0) {
+                const diveTarget = focusedOrbIdRef.current || sess.orbs[sess.orbs.length - 1].id;
+                realtimeVoiceEngine.disconnect();
+                setDivingOrbId(diveTarget);
+                window.setTimeout(() => {
+                  setDivingOrbId(null);
+                  handleStartJourney(sess);
+                }, 760);
+              }
+              return { ok: true };
+            }
+
+            return { ok: true };
+          },
+        },
+      });
+
+      if (!ok && !cancelled) {
+        setRealtimeStatus('error');
+      }
+    };
+
+    connectRealtime();
+
+    return () => {
+      cancelled = true;
+      realtimeVoiceEngine.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    screen,
+    config.voicePipeline.mode,
+    config.voicePipeline.realtimeModel,
+    config.voicePipeline.realtimeVoice,
+    locale,
+    currentSession?.id,
+  ]);
+
+  // Create fresh session & initialize audio + mic with one click
+  const handleStartFresh = async () => {
+    const { micGranted } = await soundscapeEngine.init(true);
+    if (!micGranted) showToast(t.start.permissionDenied);
+
+    const fresh: MemoryMapSession = {
+      id: uid('session'),
+      relationshipType: 'ex-partner',
+      relationshipLabel: '',
+      title: locale === 'ko' ? '새로운 기억 지도' : 'New Memory Map',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      journeyCompletedCount: 0,
+      painDisposition: 'faded',
+      orbs: [],
+      messages: [
+        {
+          id: uid('msg'),
+          role: 'ai',
+          text:
+            locale === 'ko'
+              ? '천천히 숨을 고르고 시작해 볼게요. 어떤 사람과의 기억을 떠올려 보고 싶으신가요?'
+              : 'Take a slow breath as we begin. Who is the person whose memories you’d like to revisit?',
+          timestamp: Date.now(),
+        },
+      ],
+    };
+
+    setCurrentSession(fresh);
+    setFocusedOrbId(null);
+    setScreen('workspace');
+    speakAi(fresh.messages[0].text);
+  };
+
+  // Load Jisu's 4-year rain demo session
+  const handleStartDemo = async () => {
+    const { micGranted } = await soundscapeEngine.init(true);
+    if (!micGranted) showToast(t.start.permissionDenied);
+
+    const demo = createJisuDemoSession(locale);
+    await persistCurrentSession(demo);
+    setFocusedOrbId(demo.orbs[0]?.id || null);
+    setScreen('workspace');
+    speakAi(demo.messages[0].text);
+  };
+
+  // Relationship selection in Stage 1
+  const handleSelectRelationship = async (
+    type: 'ex-partner' | 'friend' | 'family' | 'other',
+    label: string
+  ) => {
+    if (!currentSession) return;
+    const isLongSentence = label.length > 10 || /[.?!다요]$/.test(label.trim());
+    const cleanLabel = isLongSentence ? t.workspace.relationships[type] : label.trim();
+
+    const promptText =
+      locale === 'ko'
+        ? '그 사람과의 시간을 천천히 떠올려 볼게요. 그 사람을 떠올리면 어떤 장면이 떠오르나요?'
+        : 'Let’s gently trace back your time together. When you think of them, what scene comes to mind?';
+
+    const isFirstReveal = !currentSession.relationshipLabel;
+    const baseUpdated: MemoryMapSession = {
+      ...currentSession,
+      relationshipType: type,
+      relationshipLabel: cleanLabel,
+      title: locale === 'ko' ? `${cleanLabel}와의 기억` : `Memories · ${cleanLabel}`,
+      messages: [
+        ...currentSession.messages,
+        { id: uid('msg'), role: 'user', text: label, timestamp: Date.now() },
+      ],
+    };
+
+    if (isFirstReveal) {
+      setIsChapterTransitioning(true);
+      setCurrentSession(baseUpdated);
+      await new Promise((r) => setTimeout(r, 2450));
+      setIsChapterTransitioning(false);
+    }
+
+    const updated: MemoryMapSession = {
+      ...baseUpdated,
+      messages: [
+        ...baseUpdated.messages,
+        { id: uid('msg'), role: 'ai', text: promptText, timestamp: Date.now() },
+      ],
+    };
+    await persistCurrentSession(updated);
+    speakAi(promptText);
+  };
+
+  // Send user speech/text message
+  const handleSendMessage = async (text: string) => {
+    if (!currentSession) return;
+
+    // If Option 2 (OpenAI Realtime WebRTC) is connected, send keyboard turns directly over WebRTC DataChannel
+    if (config.voicePipeline.mode === 'realtime-webrtc' && realtimeVoiceEngine.getStatus() === 'connected') {
+      const userMsg: ChatMessage = {
+        id: uid('msg'),
+        role: 'user',
+        text,
+        timestamp: Date.now(),
+        orbId: focusedOrbId || undefined,
+      };
+      const withUser: MemoryMapSession = {
+        ...currentSession,
+        messages: [...currentSession.messages, userMsg],
+      };
+      setCurrentSession(withUser);
+      if (withUser.relationshipLabel) persistCurrentSession(withUser).catch(() => {});
+      realtimeVoiceEngine.sendTextTurn(text);
+      return;
+    }
+
+    const turnStartMs = performance.now();
+    aiInterruptedRef.current = false;
+
+    const userMsg: ChatMessage = {
+      id: uid('msg'),
+      role: 'user',
+      text,
+      timestamp: Date.now(),
+      orbId: focusedOrbId || undefined,
+    };
+
+    const withUser: MemoryMapSession = {
+      ...currentSession,
+      messages: [...currentSession.messages, userMsg],
+    };
+    setCurrentSession(withUser);
+    setIsThinking(true);
+    setStreamingAiText('');
+
+    // Option 1 (Full Streaming Pipeline): SSE LLM + sentence-pipelined TTS
+    // Keep standard turn on the very first turn before person ID so the 2.4s chapter reveal never overlaps speech!
+    const useStreamingPipeline =
+      config.voicePipeline.mode === 'streaming-pipeline' &&
+      Boolean(withUser.relationshipLabel) &&
+      config.llm.provider !== 'demo-local';
+
+    let activeSpeaker: ReturnType<typeof narrationEngine.createSentenceSpeaker> | null = null;
+    let firstAudioMeasured = false;
+
+    try {
+      let result;
+      if (useStreamingPipeline) {
+        const abortCtrl = new AbortController();
+        streamAbortRef.current = abortCtrl;
+
+        activeSpeaker = narrationEngine.createSentenceSpeaker(config, locale, () => {
+          if (!firstAudioMeasured) {
+            firstAudioMeasured = true;
+            setLastTurnLatencyMs(Math.round(performance.now() - turnStartMs));
+          }
+          setIsThinking(false);
+          setIsAiSpeaking(true);
+        });
+        sentenceSpeakerRef.current = activeSpeaker;
+
+        result = await runConversationTurnStream(
+          {
+            userText: text,
+            relationshipLabel: withUser.relationshipLabel,
+            orbs: withUser.orbs,
+            focusedOrbId,
+            history: withUser.messages,
+            config,
+            locale,
+          },
+          {
+            signal: abortCtrl.signal,
+            onDelta: (partial) => {
+              if (!aiInterruptedRef.current) setStreamingAiText(partial);
+            },
+            onSentence: (sentence) => {
+              if (!aiInterruptedRef.current) activeSpeaker?.enqueue(sentence);
+            },
+          }
+        );
+        streamAbortRef.current = null;
+        if (!result.reply && !result.newMemory && !result.addedCues?.length) {
+          activeSpeaker.cancel();
+          sentenceSpeakerRef.current = null;
+          setStreamingAiText('');
+          setIsAiSpeaking(false);
+          return;
+        }
+      } else {
+        result = await runConversationTurn({
+          userText: text,
+          relationshipLabel: withUser.relationshipLabel,
+          orbs: withUser.orbs,
+          focusedOrbId,
+          history: withUser.messages,
+          config,
+          locale,
+        });
+      }
+
+      // Use latest ref state so concurrent updates are never clobbered
+      const latestBase = currentSessionRef.current || withUser;
+      let nextRelType = latestBase.relationshipType;
+      let nextRelLabel = latestBase.relationshipLabel;
+      let nextTitle = latestBase.title;
+
+      if (result.identifiedPerson?.label) {
+        nextRelType = result.identifiedPerson.type || nextRelType || 'other';
+        nextRelLabel = result.identifiedPerson.label.trim();
+        nextTitle = result.identifiedPerson.title?.trim() || `${nextRelLabel}의 기억`;
+      }
+
+      let nextOrbs = [...latestBase.orbs];
+      let targetOrbId = focusedOrbIdRef.current || focusedOrbId;
+      let createdPreviewCueId: string | null = null;
+
+      // 1. Add new memory orb if LLM discovered a distinct scene
+      if (result.newMemory && result.newMemory.title) {
+        const minOrder = nextOrbs.length ? Math.min(...nextOrbs.map((o) => o.orderIndex)) : 1;
+        const maxOrder = nextOrbs.length ? Math.max(...nextOrbs.map((o) => o.orderIndex)) : 0;
+        const orderIndex =
+          result.newMemory.orderHint === 'earlier'
+            ? minOrder - 1
+            : result.newMemory.orderHint === 'recent'
+            ? maxOrder + 1
+            : nextOrbs.length
+            ? (minOrder + maxOrder) / 2
+            : 0;
+
+        const cues: SensoryCue[] = (result.newMemory.cues || []).map((c) => ({
+          ...c,
+          id: uid('cue'),
+        }));
+
+        const newOrb: MemoryOrb = {
+          id: uid('orb'),
+          title: String(result.newMemory.title).trim(),
+          periodLabel: String(result.newMemory.periodLabel || '').trim(),
+          orderIndex,
+          valence: result.newMemory.valence === 'pain' ? 'pain' : 'good',
+          summary: String(result.newMemory.summary || '').trim(),
+          wordFragments: Array.isArray(result.newMemory.wordFragments) ? result.newMemory.wordFragments : [],
+          cues,
+          createdAt: Date.now(),
+        };
+
+        nextOrbs.push(newOrb);
+        targetOrbId = newOrb.id;
+        focusedOrbIdRef.current = newOrb.id;
+        setFocusedOrbId(newOrb.id);
+        createdPreviewCueId = cues.find((c) => c.category === 'sound' || c.soundKey)?.id || null;
+      }
+
+      // 2. Or enrich the focused orb with added cues & fragments
+      if (targetOrbId && (result.addedCues?.length || result.addedFragments?.length)) {
+        nextOrbs = nextOrbs.map((orb) => {
+          if (orb.id !== targetOrbId) return orb;
+          const newCues: SensoryCue[] = (result.addedCues || []).map((c) => ({
+            ...c,
+            id: uid('cue'),
+          }));
+          if (!createdPreviewCueId) {
+            createdPreviewCueId = newCues.find((c) => c.category === 'sound' || c.soundKey)?.id || null;
+          }
+          const mergedFrags = Array.from(new Set([...orb.wordFragments, ...(result.addedFragments || [])])).slice(0, 8);
+          return {
+            ...orb,
+            cues: [...orb.cues, ...newCues],
+            wordFragments: mergedFrags,
+          };
+        });
+      }
+
+      // Apply natural verbal sound adjustments (e.g., "더 조용했어", "더 멀리서", "왼쪽에서") if user is reacting to a preview
+      const lastPreviewMsg = [...withUser.messages].reverse().find((m) => m.soundPreview);
+      if (lastPreviewMsg?.soundPreview && targetOrbId) {
+        const prevSp = lastPreviewMsg.soundPreview.spatial;
+        const patch: Partial<SoundSpatial> = {};
+        if (/조용|작게|약하게|부드럽|quieter|softer/.test(text)) {
+          patch.volume = Math.max(0.15, Number((prevSp.volume - 0.22).toFixed(2)));
+        } else if (/크게|세게|선명|louder|stronger/.test(text)) {
+          patch.volume = Math.min(1, Number((prevSp.volume + 0.22).toFixed(2)));
+        }
+        if (/멀리|저 멀리|먼|아득|far|distant/.test(text)) patch.distance = 'far';
+        else if (/가까|바로 옆|앞에서|near|close/.test(text)) patch.distance = 'near';
+        if (/왼쪽|좌측|left/.test(text)) patch.direction = 'left';
+        else if (/오른쪽|우측|right/.test(text)) patch.direction = 'right';
+        else if (/뒤|등 뒤|behind/.test(text)) patch.direction = 'behind';
+
+        if (Object.keys(patch).length > 0) {
+          const mergedSpatial = { ...prevSp, ...patch };
+          nextOrbs = nextOrbs.map((o) =>
+            o.id === lastPreviewMsg.soundPreview!.orbId
+              ? {
+                  ...o,
+                  cues: o.cues.map((c) =>
+                    c.id === lastPreviewMsg.soundPreview!.cueId ? { ...c, spatial: mergedSpatial } : c
+                  ),
+                }
+              : o
+          );
+          if (!result.suggestPreviewCue) {
+            result.suggestPreviewCue = {
+              label: lastPreviewMsg.soundPreview.label,
+              soundKey: lastPreviewMsg.soundPreview.soundKey,
+              spatial: mergedSpatial,
+            };
+          } else {
+            result.suggestPreviewCue = {
+              ...result.suggestPreviewCue,
+              spatial: { ...result.suggestPreviewCue.spatial, ...patch },
+            };
+          }
+        }
+      }
+
+      // Safety net: if AI explicitly promised to play a sound in its spoken reply ("들려드릴게요", "이런 느낌이었나요")
+      // but omitted suggestPreviewCue in JSON, infer the soundKey automatically so the promised sound ALWAYS plays!
+      if (
+        !result.suggestPreviewCue &&
+        /들려드릴게요|들려 드릴게요|들어보실래요|이런 느낌이었나요|play a .*sound|feel like this/i.test(result.reply)
+      ) {
+        const inferredKey =
+          inferSoundKeyFromText(result.reply) ||
+          inferSoundKeyFromText(text) ||
+          (targetOrbId
+            ? nextOrbs.find((o) => o.id === targetOrbId)?.cues.find((c) => c.soundKey)?.soundKey
+            : undefined);
+        if (inferredKey) {
+          result.suggestPreviewCue = {
+            label: inferredKey,
+            soundKey: inferredKey,
+            spatial: { direction: 'around', distance: 'mid', volume: 0.72, role: 'main' },
+          };
+        }
+      }
+
+      // Attach conversational sound preview metadata so the app automatically plays it after AI speaks
+      let soundPreview: ChatMessage['soundPreview'] | undefined;
+      if (result.suggestPreviewCue) {
+        const orbRef = targetOrbId ? nextOrbs.find((o) => o.id === targetOrbId) : null;
+        let cueId = createdPreviewCueId;
+        if (!cueId && orbRef) {
+          const matching = orbRef.cues.find((c) => c.soundKey === result.suggestPreviewCue!.soundKey);
+          if (matching) {
+            cueId = matching.id;
+          } else {
+            const addedCue: SensoryCue = {
+              id: uid('cue'),
+              category: 'sound',
+              label: result.suggestPreviewCue.label,
+              soundKey: result.suggestPreviewCue.soundKey,
+              bridgeTag: result.suggestPreviewCue.soundKey,
+              spatial: result.suggestPreviewCue.spatial,
+              isMainTrigger: true,
+              source: 'user',
+            };
+            cueId = addedCue.id;
+            nextOrbs = nextOrbs.map((o) => (o.id === targetOrbId ? { ...o, cues: [...o.cues, addedCue] } : o));
+          }
+        }
+        soundPreview = {
+          cueId: cueId || `preview_${Date.now()}`,
+          orbId: targetOrbId || '',
+          label: result.suggestPreviewCue.label,
+          soundKey: result.suggestPreviewCue.soundKey,
+          spatial: result.suggestPreviewCue.spatial || { direction: 'around', distance: 'mid', volume: 0.72, role: 'main' },
+        };
+      }
+
+      const aiMsg: ChatMessage = {
+        id: uid('msg'),
+        role: 'ai',
+        text: result.reply,
+        timestamp: Date.now(),
+        orbId: targetOrbId || undefined,
+        soundPreview,
+      };
+
+      const isFirstPersonReveal = !withUser.relationshipLabel && Boolean(nextRelLabel);
+
+      if (isFirstPersonReveal) {
+        // 1. Trigger chapter title transition FIRST over the clean 3D space (no overlapping AI question!)
+        const revealSession: MemoryMapSession = {
+          ...withUser,
+          relationshipType: nextRelType,
+          relationshipLabel: nextRelLabel,
+          title: nextTitle,
+          orbs: nextOrbs,
+        };
+        setIsChapterTransitioning(true);
+        setCurrentSession(revealSession);
+        await new Promise((r) => setTimeout(r, 2450));
+        setIsChapterTransitioning(false);
+      }
+
+      const nextSession: MemoryMapSession = {
+        ...latestBase,
+        relationshipType: nextRelType,
+        relationshipLabel: nextRelLabel,
+        title: nextTitle,
+        orbs: nextOrbs,
+        messages: result.reply ? [...latestBase.messages, aiMsg] : latestBase.messages,
+      };
+
+      // Update UI & persist immediately (even if user interrupted speech, memory & cues are safely saved!)
+      currentSessionRef.current = nextSession;
+      setCurrentSession(nextSession);
+      if (nextRelLabel) {
+        persistCurrentSession(nextSession).catch(() => {});
+      }
+
+      // LLM response is ready & UI is updated -> clear isThinking BEFORE speaking so barge-in activates immediately!
+      setIsThinking(false);
+      setStreamingAiText('');
+
+      if (aiInterruptedRef.current) {
+        activeSpeaker?.cancel();
+        sentenceSpeakerRef.current = null;
+        setIsAiSpeaking(false);
+        return;
+      }
+
+      // If a sound preview will follow right after TTS, set previewingSoundLabel BEFORE ending TTS
+      // so the mic listener & barge-in monitor never cut in during the transition gap!
+      if (soundPreview && !aiInterruptedRef.current) {
+        setPreviewingSoundLabel(soundPreview.label);
+      }
+
+      if (activeSpeaker) {
+        // Option 1: Sentence 1 is ALREADY playing! Wait for remaining pipelined sentences to finish cleanly
+        try {
+          await activeSpeaker.finish();
+        } finally {
+          sentenceSpeakerRef.current = null;
+          setIsAiSpeaking(false);
+        }
+      } else {
+        // Baseline (or first chapter-reveal turn): measure first-audio latency and speak full reply
+        if (!firstAudioMeasured) {
+          firstAudioMeasured = true;
+          setLastTurnLatencyMs(Math.round(performance.now() - turnStartMs));
+        }
+        await speakAi(result.reply);
+      }
+
+      // If user interrupted AI mid-sentence, yield the floor immediately (skip sound preview!)
+      if (aiInterruptedRef.current) {
+        setPreviewingSoundLabel(null);
+        return;
+      }
+
+      const lastAiBefore = [...withUser.messages].reverse().find((m) => m.role === 'ai')?.text || '';
+      const lastAiInvited = /기억 속으로|눈을 감고|enter the memory|close your eyes/i.test(lastAiBefore);
+      const userConfirmedVoiceEntry =
+        Boolean(result.enterJourneyNow) ||
+        (lastAiInvited &&
+          /^(응+|네+|좋아|그래|그래요|할래|할게요|시작해|시작할게|들어가|해볼게|해볼래|yes|yeah|sure|okay|ok|let's go)[.!?\s~]*$/i.test(
+            text.trim()
+          ));
+
+      if (userConfirmedVoiceEntry && nextOrbs.length > 0) {
+        setPreviewingSoundLabel(null);
+        const diveTarget = targetOrbId || nextOrbs[nextOrbs.length - 1].id;
+        setDivingOrbId(diveTarget);
+        await new Promise((r) => setTimeout(r, 760));
+        setDivingOrbId(null);
+        await handleStartJourney(nextSession);
+        return;
+      }
+
+      if (soundPreview && !aiInterruptedRef.current) {
+        setPreviewingSoundLabel(soundPreview.label);
+        try {
+          await soundscapeEngine.previewCue(
+            {
+              id: soundPreview.cueId,
+              category: 'sound',
+              label: soundPreview.label,
+              soundKey: soundPreview.soundKey,
+              spatial: soundPreview.spatial,
+              source: 'user',
+            },
+            config,
+            3.8
+          );
+          const startPreview = Date.now();
+          while (Date.now() - startPreview < 3900 && !aiInterruptedRef.current) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+        } finally {
+          setPreviewingSoundLabel(null);
+        }
+      }
+    } finally {
+      setIsThinking(false);
+    }
+  };
+
+  // Persist user-dragged 3D Obsidian graph position (+ valence if moved across warm/shadow horizon)
+  const handleMoveOrb3D = async (
+    orbId: string,
+    pos3d: { x: number; y: number; z: number },
+    nextValence?: 'good' | 'pain'
+  ) => {
+    if (!currentSession) return;
+    const nextOrbs = currentSession.orbs.map((orb) =>
+      orb.id === orbId
+        ? {
+            ...orb,
+            pos3d,
+            ...(nextValence && nextValence !== orb.valence
+              ? { valence: nextValence, userCorrectedValence: true }
+              : {}),
+          }
+        : orb
+    );
+    await persistCurrentSession({ ...currentSession, orbs: nextOrbs });
+  };
+
+  // Set Good / Pain classification directly (e.g., vertical drag up = good, down = pain)
+  const handleSetValence = async (orbId: string, valence: 'good' | 'pain') => {
+    if (!currentSession) return;
+    const existing = currentSession.orbs.find((o) => o.id === orbId);
+    if (!existing || existing.valence === valence) return;
+    const nextOrbs = currentSession.orbs.map((orb) =>
+      orb.id === orbId
+        ? {
+            ...orb,
+            valence,
+            userCorrectedValence: true,
+          }
+        : orb
+    );
+    await persistCurrentSession({ ...currentSession, orbs: nextOrbs });
+  };
+
+  // Update cue spatial/volume from sound preview quick buttons
+  const handleUpdateCueSpatial = async (orbId: string, cueId: string, patch: Partial<SoundSpatial>) => {
+    if (!currentSession) return;
+    const nextOrbs = currentSession.orbs.map((orb) => {
+      if (orb.id !== orbId) return orb;
+      return {
+        ...orb,
+        cues: orb.cues.map((c) => {
+          if (c.id !== cueId) return c;
+          const prevSpatial: SoundSpatial = c.spatial || {
+            direction: 'around',
+            distance: 'mid',
+            volume: 0.65,
+            role: 'main',
+          };
+          return { ...c, spatial: { ...prevSpatial, ...patch }, confirmed: true };
+        }),
+      };
+    });
+
+    const nextMessages = currentSession.messages.map((m) => {
+      if (m.soundPreview && m.soundPreview.orbId === orbId && m.soundPreview.cueId === cueId) {
+        return {
+          ...m,
+          soundPreview: {
+            ...m.soundPreview,
+            spatial: { ...m.soundPreview.spatial, ...patch },
+          },
+        };
+      }
+      return m;
+    });
+
+    await persistCurrentSession({ ...currentSession, orbs: nextOrbs, messages: nextMessages });
+  };
+
+  // Upload Photo -> Blur inside orb + multimodal AI empathy & follow-up
+  const handleUploadPhoto = async (file: File) => {
+    if (!currentSession) return;
+    setIsThinking(true);
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      let nextOrbs = [...currentSession.orbs];
+      let targetId = focusedOrbId;
+
+      if (!targetId) {
+        if (nextOrbs.length > 0) {
+          targetId = nextOrbs[nextOrbs.length - 1].id;
+        } else {
+          const freshOrb: MemoryOrb = {
+            id: uid('orb'),
+            title: locale === 'ko' ? '사진에 담긴 기억' : 'A Memory in Light',
+            periodLabel: locale === 'ko' ? '어느 날' : 'A moment',
+            orderIndex: 0,
+            valence: 'good',
+            summary: '',
+            cues: [],
+            wordFragments: [],
+            createdAt: Date.now(),
+          };
+          nextOrbs.push(freshOrb);
+          targetId = freshOrb.id;
+        }
+        setFocusedOrbId(targetId);
+      }
+
+      const targetOrb = nextOrbs.find((o) => o.id === targetId) || null;
+      const photoId = uid('photo');
+
+      // Immediately place blurred photo inside the orb
+      nextOrbs = nextOrbs.map((o) =>
+        o.id === targetId
+          ? {
+              ...o,
+              photo: { id: photoId, name: file.name, dataUrl, mimeType: file.type || 'image/jpeg' },
+            }
+          : o
+      );
+
+      const userAttachMsg: ChatMessage = {
+        id: uid('msg'),
+        role: 'user',
+        text: locale === 'ko' ? `사진을 올렸어요 (${file.name})` : `Shared a photo (${file.name})`,
+        timestamp: Date.now(),
+        orbId: targetId,
+        attachmentType: 'photo',
+        attachmentPreviewUrl: dataUrl,
+        attachmentName: file.name,
+      };
+
+      const tempSession = {
+        ...currentSession,
+        orbs: nextOrbs,
+        messages: [...currentSession.messages, userAttachMsg],
+      };
+      setCurrentSession(tempSession);
+
+      const analysis = await analyzeUploadedPhoto({
+        dataUrl,
+        mimeType: file.type || 'image/jpeg',
+        focusedOrb: targetOrb,
+        relationshipLabel: currentSession.relationshipLabel,
+        history: currentSession.messages,
+        config,
+        locale,
+      });
+
+      const finalOrbs = nextOrbs.map((o) => {
+        if (o.id !== targetId) return o;
+        const addedCues: SensoryCue[] = (analysis.extractedCues || []).map((c) => ({
+          ...c,
+          id: uid('cue'),
+        }));
+        return {
+          ...o,
+          photo: o.photo ? { ...o.photo, aiSummary: analysis.aiSummary } : undefined,
+          cues: [...o.cues, ...addedCues],
+          wordFragments: Array.from(new Set([...o.wordFragments, ...(analysis.wordFragments || [])])).slice(0, 8),
+        };
+      });
+
+      const aiMsg: ChatMessage = {
+        id: uid('msg'),
+        role: 'ai',
+        text: analysis.reply,
+        timestamp: Date.now(),
+        orbId: targetId,
+      };
+
+      const savedPhotoSession = {
+        ...tempSession,
+        orbs: finalOrbs,
+        messages: [...tempSession.messages, aiMsg],
+      };
+      currentSessionRef.current = savedPhotoSession;
+      await persistCurrentSession(savedPhotoSession);
+      setIsThinking(false);
+      await speakAi(analysis.reply);
+    } finally {
+      setIsThinking(false);
+    }
+  };
+
+  // Upload Audio -> Analyze usable segment -> Ask "이 소리 맞아?" & trim
+  const handleUploadAudio = async (file: File) => {
+    if (!currentSession) return;
+    setIsThinking(true);
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const durationSec = await decodeAudioDuration(dataUrl);
+      let nextOrbs = [...currentSession.orbs];
+      let targetId = focusedOrbId;
+
+      if (!targetId) {
+        if (nextOrbs.length > 0) {
+          targetId = nextOrbs[nextOrbs.length - 1].id;
+        } else {
+          const freshOrb: MemoryOrb = {
+            id: uid('orb'),
+            title: locale === 'ko' ? '녹음에 남은 기억' : 'A Recorded Moment',
+            periodLabel: locale === 'ko' ? '어느 날' : 'A moment',
+            orderIndex: 0,
+            valence: 'good',
+            summary: '',
+            cues: [],
+            wordFragments: [],
+            createdAt: Date.now(),
+          };
+          nextOrbs.push(freshOrb);
+          targetId = freshOrb.id;
+        }
+        setFocusedOrbId(targetId);
+      }
+
+      const targetOrb = nextOrbs.find((o) => o.id === targetId) || null;
+      const audioId = uid('audio');
+
+      const userAttachMsg: ChatMessage = {
+        id: uid('msg'),
+        role: 'user',
+        text:
+          locale === 'ko'
+            ? `녹음을 올렸어요 (${file.name}, ${durationSec.toFixed(1)}초)`
+            : `Shared a recording (${file.name}, ${durationSec.toFixed(1)}s)`,
+        timestamp: Date.now(),
+        orbId: targetId,
+        attachmentType: 'audio',
+        attachmentName: file.name,
+      };
+
+      const analysis = await analyzeUploadedAudio({
+        dataUrl,
+        mimeType: file.type || 'audio/mpeg',
+        durationSec,
+        fileName: file.name,
+        focusedOrb: targetOrb,
+        history: currentSession.messages,
+        config,
+        locale,
+      });
+
+      const startSec = Math.max(0, Math.min(durationSec - 0.5, analysis.snippetStartSec));
+      const endSec = Math.max(startSec + 0.5, Math.min(durationSec, analysis.snippetEndSec));
+      const uploadedAudioObj = {
+        id: audioId,
+        name: file.name,
+        dataUrl,
+        mimeType: file.type || 'audio/mpeg',
+        durationSec,
+        trimStartSec: startSec,
+        trimEndSec: endSec,
+        aiSummary: analysis.aiSummary,
+        snippetDescription: analysis.snippetDescription,
+        confirmed: false,
+      };
+
+      nextOrbs = nextOrbs.map((o) => {
+        if (o.id !== targetId) return o;
+        const addedCues: SensoryCue[] = (analysis.extractedCues || []).map((c) => ({
+          ...c,
+          id: uid('cue'),
+        }));
+        return {
+          ...o,
+          audio: uploadedAudioObj,
+          cues: [...o.cues, ...addedCues],
+          wordFragments: Array.from(new Set([...o.wordFragments, ...(analysis.wordFragments || [])])).slice(0, 8),
+        };
+      });
+
+      const aiMsg: ChatMessage = {
+        id: uid('msg'),
+        role: 'ai',
+        text: analysis.reply,
+        timestamp: Date.now(),
+        orbId: targetId,
+        recordingConfirm: {
+          orbId: targetId,
+          audioId,
+          startSec,
+          endSec,
+          description: analysis.snippetDescription,
+        },
+      };
+
+      await persistCurrentSession({
+        ...currentSession,
+        orbs: nextOrbs,
+        messages: [...currentSession.messages, userAttachMsg, aiMsg],
+      });
+
+      const previewLabel = analysis.snippetDescription || (locale === 'ko' ? '녹음 구간' : 'Recorded clip');
+      setPreviewingSoundLabel(previewLabel);
+      setIsThinking(false);
+      await speakAi(analysis.reply);
+
+      // Automatically play the analyzed segment of the uploaded recording right after AI mentions it!
+      if (!aiInterruptedRef.current) {
+        recordingPreviewStopRef.current?.();
+        const clipLenMs = Math.min(7500, Math.max(2000, (endSec - startSec) * 1000));
+        const stopFn = await soundscapeEngine.playTrimmedRecording(
+          uploadedAudioObj,
+          0.92,
+          undefined,
+          config.soundscape.spatialEnabled
+        );
+        recordingPreviewStopRef.current = stopFn;
+        window.setTimeout(() => {
+          setPreviewingSoundLabel((curr) => (curr === previewLabel ? null : curr));
+        }, clipLenMs + 350);
+      } else {
+        setPreviewingSoundLabel(null);
+      }
+    } finally {
+      setIsThinking(false);
+    }
+  };
+
+  const handleConfirmRecordingTrim = async (orbId: string, startSec: number, endSec: number) => {
+    if (!currentSession) return;
+    const nextOrbs = currentSession.orbs.map((o) => {
+      if (o.id !== orbId || !o.audio) return o;
+      return {
+        ...o,
+        audio: { ...o.audio, trimStartSec: startSec, trimEndSec: endSec, confirmed: true },
+      };
+    });
+    const confirmMsg: ChatMessage = {
+      id: uid('msg'),
+      role: 'system',
+      text:
+        locale === 'ko'
+          ? `녹음의 ${startSec.toFixed(1)}초 ~ ${endSec.toFixed(1)}초 구간을 기억에 담아두었어요.`
+          : `Saved the ${startSec.toFixed(1)}s–${endSec.toFixed(1)}s clip into this memory.`,
+      timestamp: Date.now(),
+    };
+    await persistCurrentSession({
+      ...currentSession,
+      orbs: nextOrbs,
+      messages: [...currentSession.messages, confirmMsg],
+    });
+  };
+
+  // Experimental: generate abstract mood image for orb without photo
+  const handleGenerateAbstract = async (orb: MemoryOrb) => {
+    if (!currentSession) return;
+    setGeneratingAbstractForId(orb.id);
+    try {
+      const dataUrl = await generateAbstractImageForOrb(orb, config);
+      if (!dataUrl) return;
+      const nextOrbs = currentSession.orbs.map((o) =>
+        o.id === orb.id ? { ...o, abstractImageUrl: dataUrl } : o
+      );
+      await persistCurrentSession({ ...currentSession, orbs: nextOrbs });
+    } finally {
+      setGeneratingAbstractForId(null);
+    }
+  };
+
+  // Enter Stage 3 (Eyes-closed reverse journey)
+  const handleStartJourney = async (sessionOverride?: MemoryMapSession) => {
+    const target = sessionOverride || currentSession;
+    if (!target || target.orbs.length === 0) return;
+    await soundscapeEngine.init(true);
+    narrationEngine.stop();
+    soundscapeEngine.stopPreview();
+    if (sessionOverride) setCurrentSession(sessionOverride);
+    setScreen('journey');
+  };
+
+  // Complete Stage 3 -> Enter Stage 4 (Review Map)
+  const handleJourneyComplete = async () => {
+    if (!currentSession) {
+      setScreen('archive');
+      return;
+    }
+    const updated: MemoryMapSession = {
+      ...currentSession,
+      journeyCompletedCount: (currentSession.journeyCompletedCount || 0) + 1,
+    };
+    await persistCurrentSession(updated);
+    setScreen('review');
+  };
+
+  // Stage 4 Pain Disposition ("흐려진 채로 두기" vs "놓아주기")
+  const handleChooseDisposition = async (disp: PainDisposition) => {
+    if (!currentSession) return;
+    const updated: MemoryMapSession = {
+      ...currentSession,
+      painDisposition: disp,
+      orbs: currentSession.orbs.map((o) => (o.valence === 'pain' ? { ...o, painDisposition: disp } : o)),
+    };
+    await persistCurrentSession(updated);
+  };
+
+  // Always-available Safety: Rest (쉬기)
+  const handleRest = () => {
+    setIsResting(true);
+    soundscapeEngine.suspend();
+    narrationEngine.pause();
+  };
+
+  const handleResume = () => {
+    setIsResting(false);
+    soundscapeEngine.resume();
+    narrationEngine.resume();
+  };
+
+  // Always-available Safety: Quit (그만하기) — smooth 1.5s fade out
+  const handleQuit = async () => {
+    setIsResting(false);
+    setIsQuittingFade(true);
+    await Promise.all([narrationEngine.fadeOutAndStop(1000), soundscapeEngine.fadeOutAllAndStop(1.5)]);
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    }
+    setIsQuittingFade(false);
+
+    if (currentSession && currentSession.orbs.length > 0) {
+      await persistCurrentSession(currentSession);
+      setScreen('archive');
+    } else {
+      setScreen('start');
+    }
+  };
+
+  const focusedOrb = useMemo(
+    () => currentSession?.orbs.find((o) => o.id === focusedOrbId) || null,
+    [currentSession, focusedOrbId]
+  );
+
+  // Determine atmospheric mood class
+  const moodClass =
+    screen === 'review'
+      ? 'mood-afterglow'
+      : focusedOrb?.valence === 'pain'
+      ? 'mood-rain'
+      : 'mood-warm';
+
+  const stageLabel =
+    screen === 'workspace'
+      ? focusedOrb
+        ? t.stages.sensory
+        : t.stages.recall
+      : screen === 'journey'
+      ? t.stages.journey
+      : screen === 'review'
+      ? t.stages.review
+      : screen === 'archive'
+      ? t.stages.archive
+      : undefined;
+
+  const atmoPhotoUrl =
+    screen === 'workspace' && focusedOrb?.photo?.dataUrl ? focusedOrb.photo.dataUrl : undefined;
+
+  // Dynamic scene-reactive background gradient (smoothly morphs via CSS @property over 2.4s)
+  const activeGradientOrb =
+    screen === 'workspace'
+      ? focusedOrb || currentSession?.orbs[currentSession.orbs.length - 1] || null
+      : screen === 'review'
+      ? currentSession?.orbs.find((o) => o.valence === 'good') || null
+      : null;
+
+  const { cssVars: sceneGradientVars, palette: scenePalette } = useMemo(
+    () =>
+      resolveSceneGradientVars({
+        enabled: config.visual.dynamicSceneGradient,
+        intensity: config.visual.sceneGradientIntensity,
+        overrideMood: config.visual.sceneGradientPreview,
+        focusedOrb: activeGradientOrb,
+        recentMessages: screen === 'workspace' ? currentSession?.messages || [] : [],
+      }),
+    [
+      config.visual.dynamicSceneGradient,
+      config.visual.sceneGradientIntensity,
+      config.visual.sceneGradientPreview,
+      activeGradientOrb,
+      screen,
+      currentSession?.messages,
+    ]
+  );
+
+  const inPersonSpace = screen === 'workspace' && Boolean(currentSession?.relationshipLabel);
+
+  return (
+    <div className={`app-shell ${moodClass} ${inPersonSpace ? 'in-person-space' : ''}`} style={sceneGradientVars}>
+      {/* Global SVG Anisotropic Horizontal Motion-Blur Filters (FERIO / NOIR / ATARA Slow-Shutter) */}
+      <svg width="0" height="0" style={{ position: 'absolute', pointerEvents: 'none' }} aria-hidden="true">
+        <defs>
+          <filter id="motion-blur-soft" x="-40%" y="-25%" width="180%" height="150%">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="24 2.2" />
+          </filter>
+          <filter id="motion-blur-focus" x="-35%" y="-25%" width="170%" height="150%">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="14 1.4" />
+          </filter>
+          <filter id="motion-blur-strong" x="-50%" y="-30%" width="200%" height="160%">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="38 3.2" />
+          </filter>
+          <filter id="motion-blur-photo" x="-30%" y="-20%" width="160%" height="140%">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="16 1.8" />
+          </filter>
+          <filter id="motion-blur-bg" x="-20%" y="-10%" width="140%" height="120%">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="44 5" />
+          </filter>
+        </defs>
+      </svg>
+
+      {/* Real-time Three.js 3D Spatial Scene with Custom GLSL Slow-Shutter Motion Blur */}
+      <Relive3DScene
+        screen={screen}
+        palette={scenePalette}
+        orbs={currentSession?.orbs || []}
+        focusedOrbId={focusedOrbId}
+        divingOrbId={divingOrbId}
+        dragPreview={drag3DPreview}
+        cameraOrbit={cameraOrbit}
+        painDisposition={currentSession?.painDisposition || 'faded'}
+        reviewSettled={reviewSettled}
+        abstractGenEnabled={config.visual.abstractGenEnabled}
+        onProjectFrame={handleProjectFrame}
+      />
+      {atmoPhotoUrl && (
+        <div className="atmo-photo-wash" style={{ backgroundImage: `url(${atmoPhotoUrl})` }} />
+      )}
+      <div className="shutter-lines-layer" />
+      <div className="veil-layer" />
+      <div className="grain-layer" style={{ opacity: config.visual.grainOpacity }} />
+
+      {/* Always-present Top Bar (hidden during Fullscreen Stage 3 which renders its own subtle safety bar) */}
+      {screen !== 'journey' && (
+        <TopBar
+          screen={screen}
+          stageLabel={stageLabel}
+          showArchiveLink={sessions.length > 0}
+          onOpenArchive={() => {
+            narrationEngine.stop();
+            soundscapeEngine.stopPreview();
+            setScreen('archive');
+          }}
+          onOpenLab={() => setLabOpen(true)}
+          onRest={handleRest}
+          onQuit={handleQuit}
+          onGoHome={() => {
+            narrationEngine.stop();
+            soundscapeEngine.stopPreview();
+            setScreen('start');
+          }}
+        />
+      )}
+
+      {/* Subtle Toast */}
+      {bannerToast && (
+        <div
+          className="glass-panel fade-in-blur"
+          style={{
+            position: 'fixed',
+            top: '80px',
+            left: 0,
+            right: 0,
+            margin: '0 auto',
+            width: 'fit-content',
+            zIndex: 180,
+            padding: '9px 20px',
+            borderRadius: '999px',
+            fontSize: '12.5px',
+          }}
+        >
+          {bannerToast}
+        </div>
+      )}
+
+      {/* Screen 0: Start */}
+      {screen === 'start' && (
+        <StartScreen
+          hasArchive={sessions.length > 0}
+          onStartFresh={handleStartFresh}
+          onStartDemo={handleStartDemo}
+          onOpenArchive={() => setScreen('archive')}
+        />
+      )}
+
+      {/* Stages 1 & 2: Full-Bleed Atmospheric Memory Map + Ephemeral Prototype Voice Overlay */}
+      {screen === 'workspace' && currentSession && (
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 10,
+            width: '100%',
+            height: '100%',
+          }}
+        >
+          <MemoryMapCanvas
+            relationshipLabel={currentSession.relationshipLabel}
+            sessionTitle={currentSession.title}
+            orbs={currentSession.orbs}
+            focusedOrbId={focusedOrbId}
+            config={config}
+            generatingAbstractForId={generatingAbstractForId}
+            onSelectOrb={(id) => setFocusedOrbId(id)}
+            onSetValence={handleSetValence}
+            onMoveOrb3D={handleMoveOrb3D}
+            onStartJourney={() => handleStartJourney()}
+            onGenerateAbstract={handleGenerateAbstract}
+            onDivingOrbChange={setDivingOrbId}
+            onDrag3DPreviewChange={setDrag3DPreview}
+            cameraOrbit={cameraOrbit}
+            onCameraOrbitChange={setCameraOrbit}
+            registerProjectedListener={registerProjectedListener}
+          />
+
+          <VoiceOverlayDock
+            relationshipSet={Boolean(currentSession.relationshipLabel)}
+            onSelectRelationship={handleSelectRelationship}
+            focusedOrb={focusedOrb}
+            messages={currentSession.messages}
+            isThinking={isThinking}
+            isAiSpeaking={isAiSpeaking}
+            isTransitioning={isChapterTransitioning}
+            streamingAiText={streamingAiText}
+            realtimeActive={config.voicePipeline.mode === 'realtime-webrtc' && realtimeStatus === 'connected'}
+            realtimeUserTalking={realtimeUserTalking}
+            realtimeUserTranscript={realtimeUserTranscript}
+            previewingSoundLabel={previewingSoundLabel}
+            config={config}
+            onInterruptAi={handleInterruptAi}
+            onSendMessage={handleSendMessage}
+            onUploadPhoto={handleUploadPhoto}
+            onUploadAudio={handleUploadAudio}
+            onUpdateCueSpatial={handleUpdateCueSpatial}
+            onConfirmRecordingTrim={handleConfirmRecordingTrim}
+          />
+        </div>
+      )}
+
+      {/* Stage 3: Fullscreen Eyes-Closed Reverse Journey */}
+      {screen === 'journey' && currentSession && (
+        <JourneyStage
+          orbs={currentSession.orbs}
+          config={config}
+          isPaused={isResting}
+          onRest={handleRest}
+          onQuit={handleQuit}
+          onComplete={handleJourneyComplete}
+        />
+      )}
+
+      {/* Stage 4: Revisiting the Memory Map */}
+      {screen === 'review' && currentSession && (
+        <ReviewMapScreen
+          title={currentSession.title}
+          orbs={currentSession.orbs}
+          disposition={currentSession.painDisposition}
+          config={config}
+          onChooseDisposition={handleChooseDisposition}
+          onReplayJourney={() => handleStartJourney()}
+          onBackToEdit={() => setScreen('workspace')}
+          onOpenArchive={() => setScreen('archive')}
+          onSettledChange={setReviewSettled}
+          registerProjectedListener={registerProjectedListener}
+        />
+      )}
+
+      {/* Stage 5: Memory Archive & Revisit */}
+      {screen === 'archive' && (
+        <ArchiveScreen
+          sessions={sessions}
+          onOpenForEdit={(s) => {
+            setCurrentSession(s);
+            setFocusedOrbId(s.orbs[0]?.id || null);
+            setScreen('workspace');
+          }}
+          onOpenForJourney={(s) => handleStartJourney(s)}
+          onDeleteSession={async (id) => {
+            await deleteSession(id);
+            const all = await listSessions();
+            setSessions(all);
+            if (currentSession?.id === id) setCurrentSession(null);
+          }}
+          onDeleteAllSessions={async () => {
+            await Promise.all(sessions.map((s) => deleteSession(s.id)));
+            setSessions([]);
+            setCurrentSession(null);
+          }}
+          onCreateNew={handleStartFresh}
+          onLoadDemo={async () => {
+            const demos = createArchiveDemoSessions(locale);
+            for (const d of demos) {
+              await saveSession(d);
+            }
+            const all = await listSessions();
+            setSessions(all);
+          }}
+          onGoHome={() => setScreen('start')}
+        />
+      )}
+
+      {/* Always-available Rest Overlay ("쉬기") */}
+      {isResting && (
+        <div className="rest-overlay">
+          <div className="serif-italic" style={{ fontSize: '34px', lineHeight: 1.3 }}>
+            {t.safety.restTitle}
+          </div>
+          <div style={{ fontSize: '15px', color: 'var(--ink-soft)' }}>{t.safety.restSub}</div>
+          <button type="button" className="glass-pill primary" onClick={handleResume} style={{ padding: '12px 28px' }}>
+            {t.safety.resume}
+          </button>
+        </div>
+      )}
+
+      {/* Smooth 1.5s Fade-Out Overlay ("그만하기") */}
+      {isQuittingFade && (
+        <div className="rest-overlay">
+          <div className="serif-italic" style={{ fontSize: '26px', lineHeight: 1.55, whiteSpace: 'pre-line' }}>
+            {t.safety.quitFadeMsg}
+          </div>
+        </div>
+      )}
+
+      {/* Modality Experiment Lab Drawer */}
+      <ModalityLabDrawer
+        open={labOpen}
+        config={config}
+        lastTurnLatencyMs={lastTurnLatencyMs}
+        realtimeStatus={realtimeStatus}
+        onChange={handleConfigChange}
+        onClose={() => setLabOpen(false)}
+      />
+    </div>
+  );
+};
+
+export const App: React.FC = () => (
+  <I18nProvider>
+    <ReliveAppInner />
+  </I18nProvider>
+);
+
+export default App;

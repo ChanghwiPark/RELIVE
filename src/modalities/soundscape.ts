@@ -1,0 +1,1189 @@
+import type { MemoryOrb, SensoryCue, SoundDirection, SoundDistance, SoundSpatial, UploadedAudio } from '../types/memory';
+import { buildApiHeaders, type ModalityConfig } from './config';
+import { hapticEngine } from './haptic';
+import { inferSoundKeyFromText, translateOrbSensoryAtmosphere } from './sensoryTranslation';
+import { getCachedSfx, putCachedSfx } from '../storage/db';
+
+/**
+ * Spatial Soundscape & Reverse-Journey Audio Engine
+ * -------------------------------------------------
+ * Supports:
+ *  1. Procedural Web Audio synthesis (14 natural/everyday sound worlds)
+ *  2. ElevenLabs Sound Effects generation (/api/sfx) cached in IndexedDB
+ *  3. User uploaded & trimmed audio recordings
+ *  4. Real-time HRTF 3D spatialization (direction + distance + lowpass muffling)
+ *  5. J-cut pre-entry & Common Sensory Bridge transitions in Stage 3
+ *  6. Live microphone room ambience fade-in at the end of Stage 3
+ */
+
+export interface ActiveChannel {
+  id: string;
+  bridgeKey?: string;
+  gain: GainNode;
+  filter: BiquadFilterNode;
+  panner: PannerNode;
+  targetGain: number;
+  stop: () => void;
+}
+
+function spatialToCoords(direction: SoundDirection, distance: SoundDistance): [number, number, number] {
+  const d = distance === 'near' ? 1.2 : distance === 'mid' ? 3.2 : 7.5;
+  switch (direction) {
+    case 'left':
+      return [-d * 0.9, 0.2, -d * 0.35];
+    case 'right':
+      return [d * 0.9, 0.2, -d * 0.35];
+    case 'behind':
+      return [0, 0.2, d * 0.85];
+    case 'front':
+      return [0, 0.2, -d];
+    case 'around':
+    default:
+      return [0, 0.4, -d * 0.45];
+  }
+}
+
+function distanceToCutoff(distance: SoundDistance, baseHz = 3600): number {
+  if (distance === 'far') return Math.min(baseHz, 950);
+  if (distance === 'mid') return Math.min(baseHz, 2200);
+  return Math.max(baseHz, 3400);
+}
+
+const ELEVENLABS_SFX_PROMPTS: Record<string, string> = {
+  rain: 'Gentle steady rain falling outside a quiet window, soft natural ambience, no thunder, calm and seamless loop',
+  cafe: 'Soft quiet distant cafe atmosphere, muffled warm room murmurs and occasional delicate ceramic cup clink, calm ambient',
+  wind: 'Soft natural breeze rustling gently through leaves outdoors, warm calm atmospheric wind',
+  cicada: 'Distant warm summer afternoon cicadas humming softly in trees, nostalgic calm ambience',
+  ocean: 'Gentle distant calm ocean waves rolling softly onto shore at twilight, tranquil ambient',
+  subway: 'Soft distant muffled rumble of a passing city train heard from far away, calm nostalgic ambience',
+  traffic: 'Very quiet distant muffled city street ambience heard through a closed window at dusk',
+  fireplace: 'Gentle soft warm hearth fire crackling quietly in a calm room',
+  clock: 'Soft quiet analog wall clock ticking gently in a still afternoon room',
+  birds: 'Soft distant morning birds chirping occasionally in a quiet park, serene ambient',
+  footsteps: 'Soft occasional footsteps walking gently on a quiet wet pavement',
+  fan: 'Gentle low steady hum of an electric room fan on a warm summer afternoon',
+  chime: 'Very subtle warm distant ambient Rhodes piano harmonic pad, minimal dreamy texture',
+  room: 'Subtle warm quiet indoor room air tone, peaceful silence ambience',
+};
+
+class SoundscapeEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private whiteNoiseBuf: AudioBuffer | null = null;
+  private pinkNoiseBuf: AudioBuffer | null = null;
+  private micStream: MediaStream | null = null;
+  private micPermissionState: 'idle' | 'granted' | 'denied' = 'idle';
+
+  private activeChannels = new Map<string, ActiveChannel>();
+  private previewChannel: ActiveChannel | null = null;
+  private roomChannel: { stop: () => void; gain: GainNode } | null = null;
+  private workspaceBed: { stop: () => void; gain: GainNode; baseGain: number } | null = null;
+  private pointTimers: number[] = [];
+  private elevenLabsQuotaExhausted = false;
+
+  async init(requestMic = true): Promise<{ audioReady: boolean; micGranted: boolean }> {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0.85;
+      this.masterGain.connect(this.ctx.destination);
+      this.buildNoiseBuffers();
+      hapticEngine.attachAudioContext(this.ctx);
+    }
+
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+
+    if (requestMic && this.micPermissionState === 'idle' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        this.micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        this.micPermissionState = 'granted';
+      } catch {
+        this.micPermissionState = 'denied';
+      }
+    }
+
+    return { audioReady: true, micGranted: this.micPermissionState === 'granted' };
+  }
+
+  getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  getMicStream(): MediaStream | null {
+    return this.micStream;
+  }
+
+  getMicStatus() {
+    return this.micPermissionState;
+  }
+
+  private buildNoiseBuffers() {
+    if (!this.ctx) return;
+    const len = this.ctx.sampleRate * 4;
+
+    this.whiteNoiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const w = this.whiteNoiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) w[i] = Math.random() * 2 - 1;
+
+    // Pink noise (warmer, far more natural for rain, wind, room air)
+    this.pinkNoiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const p = this.pinkNoiseBuf.getChannelData(0);
+    let b0 = 0,
+      b1 = 0,
+      b2 = 0,
+      b3 = 0,
+      b4 = 0,
+      b5 = 0,
+      b6 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.969 * b2 + white * 0.153852;
+      b3 = 0.8665 * b3 + white * 0.3104856;
+      b4 = 0.55 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.016898;
+      p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.34;
+      b6 = white * 0.115926;
+    }
+  }
+
+  setMasterVolume(vol: number) {
+    if (!this.ctx || !this.masterGain) return;
+    const t = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(t);
+    this.masterGain.gain.setTargetAtTime(Math.max(0, Math.min(1, vol)), t, 0.15);
+  }
+
+  suspend() {
+    this.ctx?.suspend().catch(() => {});
+  }
+
+  resume() {
+    this.ctx?.resume().catch(() => {});
+  }
+
+  private rampGain(gain: GainNode, target: number, sec: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    gain.gain.cancelScheduledValues(t);
+    gain.gain.setValueAtTime(gain.gain.value, t);
+    gain.gain.linearRampToValueAtTime(Math.max(0.0001, target), t + Math.max(0.05, sec));
+  }
+
+  private rampFilter(filter: BiquadFilterNode, freq: number, sec: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    filter.frequency.cancelScheduledValues(t);
+    filter.frequency.setValueAtTime(filter.frequency.value, t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(120, Math.min(12000, freq)), t + Math.max(0.05, sec));
+  }
+
+  private createSpatialRig(spatial: SoundSpatial, spatialEnabled: boolean, baseCutoffHz = 3200) {
+    const ctx = this.ctx!;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = distanceToCutoff(spatial.distance, baseCutoffHz);
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0001;
+
+    const panner = ctx.createPanner();
+    panner.panningModel = spatialEnabled ? 'HRTF' : 'equalpower';
+    panner.distanceModel = 'inverse';
+    // Gentle distance rolloff so "far" sounds genuinely distant & soft rather than inaudible
+    panner.refDistance = 2.6;
+    panner.rolloffFactor = spatialEnabled ? 0.32 : 0.15;
+    const [x, y, z] = spatialEnabled ? spatialToCoords(spatial.direction, spatial.distance) : [0, 0, -1.5];
+    if (panner.positionX) {
+      panner.positionX.value = x;
+      panner.positionY.value = y;
+      panner.positionZ.value = z;
+    } else {
+      panner.setPosition(x, y, z);
+    }
+
+    filter.connect(gain);
+    gain.connect(panner);
+    panner.connect(this.masterGain!);
+
+    return { filter, gain, panner };
+  }
+
+  /**
+   * Fetch or retrieve cached ElevenLabs sound effect buffer.
+   */
+  private async fetchElevenLabsBuffer(soundKey: string, label: string, durationSec: number): Promise<AudioBuffer | null> {
+    if (!this.ctx) return null;
+    const cacheKey = `el_sfx_${soundKey}_${durationSec}`;
+    try {
+      const cached = await getCachedSfx(cacheKey);
+      if (cached) {
+        return await this.ctx.decodeAudioData(cached.slice(0));
+      }
+    } catch {
+      // cache miss or decode failure
+    }
+
+    if (this.elevenLabsQuotaExhausted) return null;
+
+    const prompt =
+      ELEVENLABS_SFX_PROMPTS[soundKey] ||
+      `Subtle gentle ambient sound of ${label}, calm atmospheric background texture, soft and natural`;
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 3800);
+      const res = await fetch('/api/sfx', {
+        method: 'POST',
+        headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
+        signal: controller.signal,
+        body: JSON.stringify({ prompt, durationSec }),
+      });
+      clearTimeout(timeoutId);
+      if (res.status === 402 || res.status === 401) {
+        this.elevenLabsQuotaExhausted = true;
+        return null;
+      }
+      if (!res.ok) return null;
+      const arr = await res.arrayBuffer();
+      await putCachedSfx(cacheKey, arr.slice(0));
+      return await this.ctx.decodeAudioData(arr);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Creates a rich procedural Web Audio generator for a given soundKey.
+   */
+  private attachProceduralSource(soundKey: string, destination: AudioNode): () => void {
+    const ctx = this.ctx!;
+    const nodes: AudioNode[] = [];
+    const stops: (() => void)[] = [];
+    const timers: number[] = [];
+
+    const makeNoise = (pink = true) => {
+      const src = ctx.createBufferSource();
+      src.buffer = pink ? this.pinkNoiseBuf! : this.whiteNoiseBuf!;
+      src.loop = true;
+      src.start();
+      stops.push(() => {
+        try {
+          src.stop();
+        } catch {}
+      });
+      return src;
+    };
+
+    const makeLfo = (freq: number, depth: number, target: AudioParam, type: OscillatorType = 'sine') => {
+      const o = ctx.createOscillator();
+      o.type = type;
+      o.frequency.value = freq;
+      const g = ctx.createGain();
+      g.gain.value = depth;
+      o.connect(g);
+      g.connect(target);
+      o.start();
+      stops.push(() => {
+        try {
+          o.stop();
+        } catch {}
+      });
+    };
+
+    switch (soundKey) {
+      case 'rain': {
+        // Layered gentle rain sheet + soft window patter
+        const sheet = makeNoise(true);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1450;
+        bp.Q.value = 0.55;
+        const g1 = ctx.createGain();
+        g1.gain.value = 0.85;
+        sheet.connect(bp);
+        bp.connect(g1);
+        g1.connect(destination);
+
+        const drizzle = makeNoise(false);
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 2800;
+        const g2 = ctx.createGain();
+        g2.gain.value = 0.09;
+        makeLfo(0.18, 0.03, g2.gain);
+        drizzle.connect(hp);
+        hp.connect(g2);
+        g2.connect(destination);
+
+        // Occasional delicate raindrop ticks
+        const dropTick = () => {
+          const osc = ctx.createOscillator();
+          const dg = ctx.createGain();
+          osc.type = 'sine';
+          const f = 900 + Math.random() * 1400;
+          const now = ctx.currentTime;
+          osc.frequency.setValueAtTime(f, now);
+          osc.frequency.exponentialRampToValueAtTime(f * 0.45, now + 0.055);
+          dg.gain.setValueAtTime(0.0001, now);
+          dg.gain.linearRampToValueAtTime(0.025, now + 0.006);
+          dg.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+          osc.connect(dg);
+          dg.connect(destination);
+          osc.start(now);
+          osc.stop(now + 0.07);
+          timers.push(window.setTimeout(dropTick, 240 + Math.random() * 780));
+        };
+        timers.push(window.setTimeout(dropTick, 350));
+        nodes.push(bp, g1, hp, g2);
+        break;
+      }
+
+      case 'cafe': {
+        // Warm muffled room murmur + occasional soft cup clink
+        const murmur = makeNoise(true);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 520;
+        bp.Q.value = 0.9;
+        const g = ctx.createGain();
+        g.gain.value = 0.65;
+        makeLfo(0.24, 0.14, g.gain);
+        murmur.connect(bp);
+        bp.connect(g);
+        g.connect(destination);
+
+        const clink = () => {
+          const now = ctx.currentTime;
+          const o = ctx.createOscillator();
+          const cg = ctx.createGain();
+          o.type = 'sine';
+          o.frequency.value = 2600 + Math.random() * 900;
+          cg.gain.setValueAtTime(0.0001, now);
+          cg.gain.linearRampToValueAtTime(0.022, now + 0.008);
+          cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+          o.connect(cg);
+          cg.connect(destination);
+          o.start(now);
+          o.stop(now + 0.26);
+          timers.push(window.setTimeout(clink, 3400 + Math.random() * 5500));
+        };
+        timers.push(window.setTimeout(clink, 2200));
+        break;
+      }
+
+      case 'wind': {
+        const src = makeNoise(true);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 440;
+        bp.Q.value = 1.6;
+        makeLfo(0.11, 210, bp.frequency);
+        const g = ctx.createGain();
+        g.gain.value = 0.72;
+        makeLfo(0.08, 0.28, g.gain);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(destination);
+        break;
+      }
+
+      case 'cicada': {
+        const src = makeNoise(false);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 4600;
+        bp.Q.value = 5;
+        const am = ctx.createGain();
+        am.gain.value = 0.35;
+        const swell = ctx.createGain();
+        swell.gain.value = 0.45;
+        makeLfo(40, 0.22, am.gain, 'square');
+        makeLfo(0.14, 0.24, swell.gain);
+        src.connect(bp);
+        bp.connect(am);
+        am.connect(swell);
+        swell.connect(destination);
+        break;
+      }
+
+      case 'ocean': {
+        const src = makeNoise(true);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 650;
+        makeLfo(0.12, 340, lp.frequency);
+        const g = ctx.createGain();
+        g.gain.value = 0.75;
+        makeLfo(0.12, 0.42, g.gain);
+        src.connect(lp);
+        lp.connect(g);
+        g.connect(destination);
+        break;
+      }
+
+      case 'subway':
+      case 'traffic': {
+        const src = makeNoise(true);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = soundKey === 'subway' ? 240 : 420;
+        const g = ctx.createGain();
+        g.gain.value = 0.75;
+        makeLfo(0.09, 0.22, g.gain);
+        src.connect(lp);
+        lp.connect(g);
+        g.connect(destination);
+        break;
+      }
+
+      case 'fan': {
+        const src = makeNoise(true);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 460;
+        const hum = ctx.createOscillator();
+        hum.frequency.value = 96;
+        const hg = ctx.createGain();
+        hg.gain.value = 0.035;
+        hum.start();
+        stops.push(() => {
+          try {
+            hum.stop();
+          } catch {}
+        });
+        const wob = ctx.createGain();
+        wob.gain.value = 0.65;
+        makeLfo(0.32, 0.14, wob.gain);
+        src.connect(lp);
+        lp.connect(wob);
+        hum.connect(hg);
+        hg.connect(wob);
+        wob.connect(destination);
+        break;
+      }
+
+      case 'clock': {
+        let tick = true;
+        const loop = () => {
+          const now = ctx.currentTime;
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = 'triangle';
+          o.frequency.value = tick ? 1150 : 880;
+          tick = !tick;
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.06, now + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+          o.connect(g);
+          g.connect(destination);
+          o.start(now);
+          o.stop(now + 0.05);
+          timers.push(window.setTimeout(loop, 1000));
+        };
+        loop();
+        break;
+      }
+
+      case 'birds': {
+        const chirp = () => {
+          const now = ctx.currentTime;
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = 'sine';
+          const base = 2400 + Math.random() * 1100;
+          o.frequency.setValueAtTime(base, now);
+          o.frequency.exponentialRampToValueAtTime(base * 1.25, now + 0.08);
+          o.frequency.exponentialRampToValueAtTime(base * 0.92, now + 0.18);
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.03, now + 0.04);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+          o.connect(g);
+          g.connect(destination);
+          o.start(now);
+          o.stop(now + 0.24);
+          timers.push(window.setTimeout(chirp, 2400 + Math.random() * 4800));
+        };
+        timers.push(window.setTimeout(chirp, 900));
+        break;
+      }
+
+      case 'footsteps': {
+        const step = () => {
+          const now = ctx.currentTime;
+          const src = ctx.createBufferSource();
+          src.buffer = this.pinkNoiseBuf!;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = 340 + Math.random() * 120;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.24, now + 0.025);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(destination);
+          src.start(now, Math.random() * 2, 0.2);
+          timers.push(window.setTimeout(step, 680 + Math.random() * 140));
+        };
+        step();
+        break;
+      }
+
+      case 'fireplace': {
+        const base = makeNoise(true);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 280;
+        const g = ctx.createGain();
+        g.gain.value = 0.55;
+        base.connect(lp);
+        lp.connect(g);
+        g.connect(destination);
+
+        const pop = () => {
+          const now = ctx.currentTime;
+          const s = ctx.createBufferSource();
+          s.buffer = this.whiteNoiseBuf!;
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'bandpass';
+          hp.frequency.value = 2200 + Math.random() * 1800;
+          const pg = ctx.createGain();
+          pg.gain.setValueAtTime(0.0001, now);
+          pg.gain.linearRampToValueAtTime(0.06, now + 0.005);
+          pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+          s.connect(hp);
+          hp.connect(pg);
+          pg.connect(destination);
+          s.start(now, Math.random() * 2, 0.06);
+          timers.push(window.setTimeout(pop, 450 + Math.random() * 1600));
+        };
+        timers.push(window.setTimeout(pop, 600));
+        break;
+      }
+
+      case 'chime': {
+        // Very subtle, warm harmonic resonance (non-melodic, atmospheric)
+        const freqs = [261.63, 329.63, 392.0];
+        freqs.forEach((f, idx) => {
+          const o = ctx.createOscillator();
+          o.type = 'sine';
+          o.frequency.value = f;
+          const g = ctx.createGain();
+          g.gain.value = 0.018 / (idx + 1);
+          makeLfo(0.09 + idx * 0.04, 0.008, g.gain);
+          o.connect(g);
+          g.connect(destination);
+          o.start();
+          stops.push(() => {
+            try {
+              o.stop();
+            } catch {}
+          });
+        });
+        break;
+      }
+
+      case 'room':
+      default: {
+        const src = makeNoise(true);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 240;
+        const g = ctx.createGain();
+        g.gain.value = 0.4;
+        src.connect(lp);
+        lp.connect(g);
+        g.connect(destination);
+        break;
+      }
+    }
+
+    return () => {
+      timers.forEach((id) => clearTimeout(id));
+      stops.forEach((s) => s());
+      nodes.forEach((n) => {
+        try {
+          n.disconnect();
+        } catch {}
+      });
+    };
+  }
+
+  /**
+   * Starts a sound channel (either ElevenLabs SFX buffer or procedural synth).
+   */
+  private async startChannel(
+    id: string,
+    soundKey: string,
+    label: string,
+    spatial: SoundSpatial,
+    config: ModalityConfig,
+    options?: { fadeInSec?: number; startMuffled?: boolean; bridgeKey?: string; warmthHz?: number }
+  ): Promise<ActiveChannel> {
+    await this.init(false);
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const baseCutoff = options?.warmthHz ?? 3200;
+    const { filter, gain, panner } = this.createSpatialRig(spatial, config.soundscape.spatialEnabled, baseCutoff);
+    if (options?.startMuffled) {
+      filter.frequency.value = 340;
+    }
+
+    let stopFn: () => void = () => {};
+    let usedElevenLabs = false;
+
+    if (config.soundscape.provider !== 'procedural') {
+      const buf = await this.fetchElevenLabsBuffer(soundKey, label, config.soundscape.elevenLabsDurationSec);
+      if (buf) {
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        src.connect(filter);
+        src.start();
+        stopFn = () => {
+          try {
+            src.stop();
+            src.disconnect();
+          } catch {}
+        };
+        usedElevenLabs = true;
+      }
+    }
+
+    if (!usedElevenLabs) {
+      stopFn = this.attachProceduralSource(soundKey, filter);
+    }
+
+    // Healthy, clearly audible target gain: procedural bandpass sources need clean makeup gain to match SFX presence on laptop speakers
+    const makeup = usedElevenLabs ? 1.35 : 2.65;
+    const targetGain = Math.max(0.42, Math.min(2.4, spatial.volume * makeup));
+    this.rampGain(gain, targetGain, options?.fadeInSec ?? 2.2);
+
+    const channel: ActiveChannel = {
+      id,
+      bridgeKey: options?.bridgeKey,
+      gain,
+      filter,
+      panner,
+      targetGain,
+      stop: () => {
+        stopFn();
+        try {
+          filter.disconnect();
+          gain.disconnect();
+          panner.disconnect();
+        } catch {}
+      },
+    };
+
+    return channel;
+  }
+
+  /**
+   * Stage 2 live preview: "이런 느낌이었어?"
+   */
+  async previewCue(
+    cue: SensoryCue,
+    config: ModalityConfig,
+    durationSec = 4.2
+  ): Promise<void> {
+    this.stopPreview();
+    await this.init(false);
+    const soundKey = cue.soundKey || inferSoundKeyFromText(cue.label) || 'room';
+    const spatial: SoundSpatial = cue.spatial || {
+      direction: 'around',
+      distance: 'mid',
+      volume: 0.65,
+      role: 'main',
+    };
+
+    const ch = await this.startChannel(`preview_${cue.id}`, soundKey, cue.label, spatial, config, {
+      fadeInSec: 0.7,
+    });
+    this.previewChannel = ch;
+
+    window.setTimeout(() => {
+      if (this.previewChannel === ch) {
+        this.rampGain(ch.gain, 0.0001, 0.8);
+        window.setTimeout(() => {
+          if (this.previewChannel === ch) {
+            ch.stop();
+            this.previewChannel = null;
+          }
+        }, 850);
+      }
+    }, durationSec * 1000);
+  }
+
+  stopPreview() {
+    if (this.previewChannel) {
+      const ch = this.previewChannel;
+      this.previewChannel = null;
+      this.rampGain(ch.gain, 0.0001, 0.25);
+      window.setTimeout(() => ch.stop(), 300);
+    }
+  }
+
+  /**
+   * Play a trimmed user recording clip (either in Stage 2 confirmation or Stage 3 point/ambient).
+   */
+  async playTrimmedRecording(
+    audio: UploadedAudio,
+    volume = 0.7,
+    spatial?: SoundSpatial,
+    spatialEnabled = true
+  ): Promise<() => void> {
+    await this.init(false);
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    try {
+      const res = await fetch(audio.dataUrl);
+      const arr = await res.arrayBuffer();
+      const buf = await ctx.decodeAudioData(arr);
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const { filter, gain } = this.createSpatialRig(
+        spatial || { direction: 'around', distance: 'mid', volume, role: 'point' },
+        spatialEnabled,
+        2800
+      );
+      src.connect(filter);
+
+      const start = Math.max(0, Math.min(audio.trimStartSec, Math.max(0, buf.duration - 0.5)));
+      const end = Math.max(start + 0.5, Math.min(audio.trimEndSec || buf.duration, buf.duration));
+      const dur = end - start;
+
+      this.rampGain(gain, volume * 0.85, 0.5);
+      src.start(0, start, dur);
+
+      const fadeOutTimer = window.setTimeout(() => {
+        this.rampGain(gain, 0.0001, 0.6);
+      }, Math.max(100, (dur - 0.65) * 1000));
+
+      return () => {
+        clearTimeout(fadeOutTimer);
+        try {
+          src.stop();
+          src.disconnect();
+        } catch {}
+      };
+    } catch (err) {
+      console.warn('[Soundscape] Could not decode user recording:', err);
+      return () => {};
+    }
+  }
+
+  /**
+   * Stage 3: Enter a memory orb's soundscape with either Common-Sense Bridge or J-Cut!
+   */
+  async transitionToOrb(
+    orb: MemoryOrb,
+    config: ModalityConfig,
+    options?: {
+      bridgeKey?: string;
+      isJCutPreEntry?: boolean;
+      fadeSec?: number;
+    }
+  ) {
+    await this.init(false);
+    this.clearPointTimers();
+
+    const atmo = translateOrbSensoryAtmosphere(orb);
+    const soundCues = orb.cues.filter((c) => c.category === 'sound' || c.soundKey || inferSoundKeyFromText(c.label));
+    const mainCues = soundCues.filter((c) => c.spatial?.role !== 'point');
+    const pointCues = soundCues.filter((c) => c.spatial?.role === 'point');
+
+    // If user didn't name any sound, use a subtle room air layer only (Principle 2: never invent sounds)
+    const effectiveMain =
+      mainCues.length > 0
+        ? mainCues
+        : [
+            {
+              id: `${orb.id}_quiet`,
+              category: 'sound' as const,
+              label: '조용한 공기',
+              soundKey: 'room',
+              spatial: { direction: 'around' as const, distance: 'mid' as const, volume: 0.32, role: 'main' as const },
+              source: 'user' as const,
+            },
+          ];
+
+    const fadeSec = options?.fadeSec ?? 2.6;
+
+    // 1. Fade out previous channels EXCEPT any shared common-sense bridge channel!
+    if (!options?.isJCutPreEntry) {
+      for (const [key, ch] of this.activeChannels.entries()) {
+        if (options?.bridgeKey && ch.bridgeKey === options.bridgeKey) {
+          // Keep bridge alive! Smoothly morph its warmth & volume to the new memory
+          const matchingCue = effectiveMain.find(
+            (c) => (c.bridgeTag || c.soundKey || inferSoundKeyFromText(c.label)) === options.bridgeKey
+          );
+          const nextVol = (matchingCue?.spatial?.volume ?? 0.65) * (orb.valence === 'pain' ? 0.55 : 0.85);
+          this.rampGain(ch.gain, nextVol, fadeSec);
+          this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec);
+          if (matchingCue?.spatial && config.soundscape.spatialEnabled) {
+            const [x, y, z] = spatialToCoords(matchingCue.spatial.direction, matchingCue.spatial.distance);
+            const t = this.ctx!.currentTime;
+            ch.panner.positionX?.setTargetAtTime(x, t, 1.2);
+            ch.panner.positionY?.setTargetAtTime(y, t, 1.2);
+            ch.panner.positionZ?.setTargetAtTime(z, t, 1.2);
+          }
+          continue;
+        }
+        // J-cut muffle before disappearing: sweep lowpass down while fading out
+        this.rampFilter(ch.filter, 260, fadeSec * 0.75);
+        this.rampGain(ch.gain, 0.0001, fadeSec);
+        this.activeChannels.delete(key);
+        window.setTimeout(() => ch.stop(), fadeSec * 1000 + 200);
+      }
+    }
+
+    // 2. Bring in new memory's main/ambient channels
+    for (const cue of effectiveMain) {
+      const soundKey = cue.soundKey || inferSoundKeyFromText(cue.label) || 'room';
+      const bridgeKey = cue.bridgeTag || soundKey;
+
+      // Already kept alive via common sensory bridge?
+      const existingBridge = Array.from(this.activeChannels.values()).find((c) => c.bridgeKey === bridgeKey);
+      if (existingBridge) continue;
+
+      const baseSpatial: SoundSpatial = cue.spatial || {
+        direction: 'around',
+        distance: orb.valence === 'pain' ? 'far' : 'mid',
+        volume: orb.valence === 'pain' ? 0.45 : 0.7,
+        role: 'main',
+      };
+
+      const spatial: SoundSpatial = options?.isJCutPreEntry
+        ? { ...baseSpatial, distance: 'far', volume: baseSpatial.volume * 0.32 }
+        : {
+            ...baseSpatial,
+            volume: baseSpatial.volume * (orb.valence === 'pain' ? 0.6 : 0.9),
+          };
+
+      const chanId = `${orb.id}_${cue.id}`;
+      const ch = await this.startChannel(chanId, soundKey, cue.label, spatial, config, {
+        fadeInSec: options?.isJCutPreEntry ? config.soundscape.jCutOverlapSec : fadeSec,
+        startMuffled: Boolean(options?.isJCutPreEntry || orb.valence === 'pain'),
+        bridgeKey,
+        warmthHz: atmo.filterWarmthHz,
+      });
+
+      // Open up filter once full scene arrives
+      if (!options?.isJCutPreEntry) {
+        this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec * 1.1);
+      }
+
+      this.activeChannels.set(chanId, ch);
+    }
+
+    // 3. Schedule occasional point sounds + user's confirmed trimmed recording (only on full entry)
+    if (!options?.isJCutPreEntry) {
+      pointCues.forEach((pc, idx) => {
+        const schedulePoint = () => {
+          const sk = pc.soundKey || inferSoundKeyFromText(pc.label) || 'chime';
+          this.startChannel(`pt_${pc.id}_${Date.now()}`, sk, pc.label, pc.spatial || {
+            direction: idx % 2 ? 'right' : 'left',
+            distance: 'mid',
+            volume: 0.42,
+            role: 'point',
+          }, config, { fadeInSec: 0.9 }).then((ptCh) => {
+            window.setTimeout(() => {
+              this.rampGain(ptCh.gain, 0.0001, 1.1);
+              window.setTimeout(() => ptCh.stop(), 1200);
+            }, 3400);
+          });
+          this.pointTimers.push(window.setTimeout(schedulePoint, 8500 + Math.random() * 5500));
+        };
+        this.pointTimers.push(window.setTimeout(schedulePoint, 3500 + idx * 3200));
+      });
+
+      if (orb.audio && orb.audio.confirmed !== false) {
+        this.pointTimers.push(
+          window.setTimeout(() => {
+            this.playTrimmedRecording(
+              orb.audio!,
+              orb.valence === 'pain' ? 0.4 : 0.68,
+              { direction: 'around', distance: 'mid', volume: 0.65, role: 'point' },
+              config.soundscape.spatialEnabled
+            );
+          }, 4200)
+        );
+      }
+    }
+  }
+
+  /**
+   * Unmuffle J-cut pre-entered channels once the scene becomes primary.
+   */
+  openPreEnteredChannels(orb: MemoryOrb) {
+    const atmo = translateOrbSensoryAtmosphere(orb);
+    for (const [id, ch] of this.activeChannels.entries()) {
+      if (id.startsWith(`${orb.id}_`)) {
+        this.rampFilter(ch.filter, atmo.filterWarmthHz, 2.2);
+        this.rampGain(ch.gain, Math.min(0.85, ch.targetGain * 2.1), 2.2);
+      }
+    }
+  }
+
+  /**
+   * Dim all active channels gently (used for silence dips or "정말 멈출까요?" confirmation).
+   */
+  dimAll(factor = 0.22, fadeSec = 1.4) {
+    for (const ch of this.activeChannels.values()) {
+      this.rampGain(ch.gain, Math.max(0.01, ch.targetGain * factor), fadeSec);
+    }
+  }
+
+  restoreAll(fadeSec = 1.6) {
+    for (const ch of this.activeChannels.values()) {
+      this.rampGain(ch.gain, ch.targetGain, fadeSec);
+    }
+  }
+
+  /**
+   * Peel layers away one by one before silence & room-mic return.
+   */
+  async fadeOutLayersSequentially(stepSec = 1.8) {
+    this.clearPointTimers();
+    const entries = Array.from(this.activeChannels.entries());
+    for (const [key, ch] of entries) {
+      this.rampFilter(ch.filter, 300, stepSec);
+      this.rampGain(ch.gain, 0.0001, stepSec);
+      this.activeChannels.delete(key);
+      await new Promise((r) => setTimeout(r, stepSec * 800));
+      window.setTimeout(() => ch.stop(), 400);
+    }
+  }
+
+  /**
+   * Stage 3 Finale: Fade in real room sound from the laptop microphone
+   * (with safe gentle bandpass & anti-feedback ceiling; falls back to warm room air if no mic).
+   */
+  async fadeInRoomAmbience(config: ModalityConfig, fadeSec = 2.8) {
+    await this.init(false);
+    this.stopRoomAmbience(0.3);
+    const ctx = this.ctx!;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0001;
+
+    if (this.micStream && this.micStream.active) {
+      const micSource = ctx.createMediaStreamSource(this.micStream);
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 160;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 2600;
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -24;
+      compressor.ratio.value = 6;
+
+      micSource.connect(hp);
+      hp.connect(lp);
+      lp.connect(compressor);
+      compressor.connect(gain);
+      gain.connect(this.masterGain!);
+
+      const safeGain = Math.min(0.45, Math.max(0.1, config.soundscape.roomMicGain));
+      this.rampGain(gain, safeGain, fadeSec);
+
+      this.roomChannel = {
+        gain,
+        stop: () => {
+          try {
+            micSource.disconnect();
+            hp.disconnect();
+            lp.disconnect();
+            compressor.disconnect();
+            gain.disconnect();
+          } catch {}
+        },
+      };
+    } else {
+      // Gentle synthetic room air fallback when microphone isn't granted
+      const stopSynth = this.attachProceduralSource('room', gain);
+      gain.connect(this.masterGain!);
+      this.rampGain(gain, 0.28, fadeSec);
+      this.roomChannel = {
+        gain,
+        stop: () => {
+          stopSynth();
+          try {
+            gain.disconnect();
+          } catch {}
+        },
+      };
+    }
+  }
+
+  stopRoomAmbience(fadeSec = 1.4) {
+    if (!this.roomChannel) return;
+    const rc = this.roomChannel;
+    this.roomChannel = null;
+    this.rampGain(rc.gain, 0.0001, fadeSec);
+    window.setTimeout(() => rc.stop(), fadeSec * 1000 + 150);
+  }
+
+  clearPointTimers() {
+    this.pointTimers.forEach((t) => clearTimeout(t));
+    this.pointTimers = [];
+  }
+
+  /**
+   * Subtle, warm analog ambient bed during Stage 1 & 2 recall so the space never feels starkly silent.
+   * Stays low-passed (<400Hz) so it feels warm and dreamy without ever triggering mic VAD.
+   */
+  async startWorkspaceBed(fadeSec = 2.8) {
+    if (this.workspaceBed) return;
+    await this.init(false);
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const masterBedGain = ctx.createGain();
+    masterBedGain.gain.value = 0.0001;
+    masterBedGain.connect(this.masterGain!);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 340;
+    lp.Q.value = 0.7;
+    lp.connect(masterBedGain);
+
+    const stops: (() => void)[] = [];
+
+    // Slow breathing filter LFO (16s cycle)
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.062;
+    lfoGain.gain.value = 75;
+    lfo.connect(lfoGain);
+    lfoGain.connect(lp.frequency);
+    lfo.start();
+    stops.push(() => {
+      try {
+        lfo.stop();
+        lfo.disconnect();
+        lfoGain.disconnect();
+      } catch {}
+    });
+
+    // Warm wistful Dmaj9 harmonic pad (D2, A2, E3, F#3) with gentle micro-detune
+    const notes = [
+      { freq: 73.42, gain: 0.28, type: 'sine' as OscillatorType },
+      { freq: 110.0, gain: 0.22, type: 'triangle' as OscillatorType },
+      { freq: 164.81, gain: 0.14, type: 'sine' as OscillatorType },
+      { freq: 185.0, gain: 0.09, type: 'sine' as OscillatorType },
+    ];
+    notes.forEach((n, idx) => {
+      const osc = ctx.createOscillator();
+      const og = ctx.createGain();
+      osc.type = n.type;
+      osc.frequency.value = n.freq;
+      osc.detune.value = (idx % 2 === 0 ? -1 : 1) * (3 + idx * 1.5);
+      og.gain.value = n.gain;
+      osc.connect(og);
+      og.connect(lp);
+      osc.start();
+      stops.push(() => {
+        try {
+          osc.stop();
+          osc.disconnect();
+          og.disconnect();
+        } catch {}
+      });
+    });
+
+    // Whisper-soft warm analog tape/room air layer
+    if (this.pinkNoiseBuf) {
+      const air = ctx.createBufferSource();
+      air.buffer = this.pinkNoiseBuf;
+      air.loop = true;
+      const airLp = ctx.createBiquadFilter();
+      airLp.type = 'lowpass';
+      airLp.frequency.value = 260;
+      const airGain = ctx.createGain();
+      airGain.gain.value = 0.18;
+      air.connect(airLp);
+      airLp.connect(airGain);
+      airGain.connect(masterBedGain);
+      air.start();
+      stops.push(() => {
+        try {
+          air.stop();
+          air.disconnect();
+          airLp.disconnect();
+          airGain.disconnect();
+        } catch {}
+      });
+    }
+
+    const baseGain = 0.17;
+    this.workspaceBed = {
+      gain: masterBedGain,
+      baseGain,
+      stop: () => {
+        stops.forEach((fn) => fn());
+        try {
+          lp.disconnect();
+          masterBedGain.disconnect();
+        } catch {}
+      },
+    };
+    this.rampGain(masterBedGain, baseGain, fadeSec);
+  }
+
+  duckWorkspaceBed(ducked: boolean) {
+    if (!this.workspaceBed) return;
+    const target = ducked ? this.workspaceBed.baseGain * 0.36 : this.workspaceBed.baseGain;
+    this.rampGain(this.workspaceBed.gain, target, ducked ? 0.55 : 1.4);
+  }
+
+  stopWorkspaceBed(fadeSec = 1.2) {
+    if (!this.workspaceBed) return;
+    const bed = this.workspaceBed;
+    this.workspaceBed = null;
+    this.rampGain(bed.gain, 0.0001, fadeSec);
+    window.setTimeout(() => bed.stop(), fadeSec * 1000 + 160);
+  }
+
+  /**
+   * Safety "그만하기": smooth 1.5s fade-out of every active sound.
+   */
+  async fadeOutAllAndStop(fadeSec = 1.5) {
+    this.clearPointTimers();
+    this.stopPreview();
+    this.stopWorkspaceBed(fadeSec);
+    for (const [key, ch] of this.activeChannels.entries()) {
+      this.rampGain(ch.gain, 0.0001, fadeSec);
+      this.activeChannels.delete(key);
+      window.setTimeout(() => ch.stop(), fadeSec * 1000 + 150);
+    }
+    this.stopRoomAmbience(fadeSec);
+    await new Promise((r) => setTimeout(r, fadeSec * 1000));
+  }
+}
+
+export const soundscapeEngine = new SoundscapeEngine();
