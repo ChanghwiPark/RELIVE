@@ -473,6 +473,95 @@ export const ModalityLabDrawer: React.FC<ModalityLabDrawerProps> = ({
             </select>
           </label>
 
+          {/* Stage 3 Audio Layer Mixer (1. BGM / 2. Spatial Ambient Main / 3. Narration) */}
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: '10px',
+              border: '1px solid rgba(255,255,255,0.09)',
+              background: 'rgba(255,255,255,0.03)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '9px',
+            }}
+          >
+            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink)' }}>
+              Stage 3 오디오 레이어 믹서 (1 · 2 · 3 개별 실험)
+            </div>
+
+            {/* Layer 1: BGM (OFF by default) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.soundscape.bgmEnabled)}
+                    onChange={(e) => update('soundscape', { bgmEnabled: e.target.checked })}
+                  />
+                  1. 배경음악 BGM (기본 OFF · 코드 진행 + 펠트 피아노)
+                </span>
+                <span style={{ opacity: 0.7 }}>{Math.round((config.soundscape.bgmVolume ?? 0.75) * 100)}%</span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                disabled={!config.soundscape.bgmEnabled}
+                value={config.soundscape.bgmVolume ?? 0.75}
+                onChange={(e) => update('soundscape', { bgmVolume: Number(e.target.value) })}
+              />
+            </div>
+
+            {/* Layer 2: Bespoke Spatial Ambient Soundscape (Main) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <input
+                    type="checkbox"
+                    checked={config.soundscape.ambientEnabled !== false}
+                    onChange={(e) => update('soundscape', { ambientEnabled: e.target.checked })}
+                  />
+                  2. 공간 환경음 (메인 · 대화 기반 맞춤 생성 사운드)
+                </span>
+                <span style={{ opacity: 0.7 }}>{Math.round((config.soundscape.ambientVolume ?? 0.95) * 100)}%</span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                disabled={config.soundscape.ambientEnabled === false}
+                value={config.soundscape.ambientVolume ?? 0.95}
+                onChange={(e) => update('soundscape', { ambientVolume: Number(e.target.value) })}
+              />
+            </div>
+
+            {/* Layer 3: Guide Narration */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <input
+                    type="checkbox"
+                    checked={config.soundscape.narrationEnabled !== false}
+                    onChange={(e) => update('soundscape', { narrationEnabled: e.target.checked })}
+                  />
+                  3. 안내 보이스 (Narration)
+                </span>
+                <span style={{ opacity: 0.7 }}>{Math.round((config.soundscape.narrationVolume ?? 1.0) * 100)}%</span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                disabled={config.soundscape.narrationEnabled === false}
+                value={config.soundscape.narrationVolume ?? 1.0}
+                onChange={(e) => update('soundscape', { narrationVolume: Number(e.target.value) })}
+              />
+            </div>
+          </div>
+
           <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' }}>
             <input
               type="checkbox"

@@ -216,9 +216,9 @@ CONVERSATION MECHANICS & JSON EXTRACTION:
 2. NEW MEMORY VS SAME MEMORY ("newMemory" vs "addedCues"):
    - If the user is still describing or elaborating on the EXACT SAME trip, day, or place as the currently focused memory (e.g. adding sunset/waves to the Jeju beach trip they just mentioned), set "newMemory": null and put the new details in "addedCues"!
    - ONLY create a brand-new "newMemory" (with "addedCues": []) when the user moves to a clearly DIFFERENT day, place, season, or occasion not already on the map!
-3. SOUND PREVIEW ("suggestPreviewCue") — GENERATE OFTEN, PLACE IN 3D SPACE, DON'T OVER-ASK:
-   - Don't linger asking lots of verbal questions about one scene! Whenever the user describes a scene, place, weather, or sound not yet previewed, PROACTIVELY generate and play a fitting ambient sound via "suggestPreviewCue" (rain, cafe, wind, cicada, ocean, subway, traffic, clock, footsteps, birds, fan, fireplace, chime, room) AND briefly ask about its feel OR spatial placement (direction/distance — e.g. "빗소리 먼저 잠깐 들려드릴게요. 어느 쪽에서 들렸나요, 가까웠나요 멀리서 잔잔했나요?" / "Let me play a quick rain sound—did it come from one side or all around, close or far?"). Never set suggestPreviewCue silently without mentioning it!
-   - If they adjust direction, distance, or intensity ("왼쪽 뒤에서", "더 멀리서", "더 조용했어", "앞쪽에서 크게"), immediately update "suggestPreviewCue.spatial" (direction: front/left/right/behind/around, distance: near/mid/far) and re-play it ("왼쪽 뒤에서 멀리 들리게 옮겨 볼게요. 이제 비슷한가요?").
+3. SOUND PREVIEW ("suggestPreviewCue") — CRAFT BESPOKE SOUNDS THROUGH CONVERSATION (NOT GENERIC PRESETS!):
+   - Spatial ambient sound is the MAIN sensory layer! Don't just cycle generic presets—whenever the user describes a scene, place, weather, or sound not yet previewed, craft a DELICATE, HYPER-SPECIFIC English "sfxPrompt" (14–28 words describing exact surface/material, indoor/outdoor muffling, time of day, weather density, and subtle atmosphere—strictly NO speech/voices/music) in BOTH "cues[].sfxPrompt" and "suggestPreviewCue.sfxPrompt", map the closest "soundKey" as fallback, AND briefly ask about its feel or spatial placement ("빗소리 먼저 만들어 들려드릴게요. 창문 너머로 들리는 이런 느낌이었나요, 더 가까웠나요?"). Never set suggestPreviewCue silently without mentioning it!
+   - If the user tweaks texture, distance, or direction ("더 먹먹하게", "유리창에 부딪히는 느낌으로", "차가운 새벽 공기처럼", "왼쪽 뒤에서 멀리"), REWRITE "sfxPrompt" with that exact delicate nuance AND update "suggestPreviewCue.spatial", then re-play it ("유리창 너머로 조금 더 차갑고 잔잔하게 다듬어 볼게요. 이제 비슷한가요?").
    - As soon as they say the sound is close enough ("비슷해", "맞아", "좋아", "이 정도면 돼"), STOP asking about the sound, set "suggestPreviewCue": null, briefly lock it in ("좋아요, 이 소리로 담아둘게요."), and IMMEDIATELY pivot to either ONE other sense (light/color/air/smell — which also shifts the live 3D light & crossmodal tone!) OR another memory with that person! Never linger more than 2–3 turns on one scene.
 4. NATURAL PACING & ENTERING STAGE 3 ("suggestJourneyReady" / "enterJourneyNow"):
    - Don't linger interrogating a painful memory—listen briefly, and when natural, gently ask if there was a lighter or calmer day before things got hard.
@@ -246,6 +246,7 @@ Return ONLY valid JSON matching this exact schema:
         "label": "short cue label",
         "detail": "optional nuance mentioned by user",
         "soundKey": "optional key from allowed list",
+        "sfxPrompt": "bespoke 14-28 word English acoustic prompt capturing exact surface, acoustics, weather, and subtlety (no voices/music)",
         "bridgeTag": "same as soundKey if sound",
         "spatial": {
           "direction": "front" | "left" | "right" | "behind" | "around",
@@ -264,6 +265,7 @@ Return ONLY valid JSON matching this exact schema:
   "suggestPreviewCue": null | {
     "label": "string",
     "soundKey": "rain|cafe|wind|cicada|ocean|subway|traffic|clock|footsteps|birds|fan|fireplace|chime|room",
+    "sfxPrompt": "bespoke 14-28 word English acoustic prompt crafted specifically from the user's words (exact texture, material, indoor/outdoor, time of day, no voices/music)",
     "spatial": {
       "direction": "front" | "left" | "right" | "behind" | "around",
       "distance": "near" | "mid" | "far",
@@ -1008,6 +1010,10 @@ const REALTIME_TOOLS = [
         soundKey: {
           type: 'string',
           enum: ['rain', 'cafe', 'wind', 'cicada', 'ocean', 'subway', 'traffic', 'clock', 'footsteps', 'birds', 'fan', 'fireplace', 'chime', 'room'],
+        },
+        sfxPrompt: {
+          type: 'string',
+          description: 'Bespoke 14-28 word English acoustic prompt capturing the exact delicate texture, surface, indoor/outdoor acoustics, and nuance the user described (no voices/music).',
         },
         direction: { type: 'string', enum: ['front', 'left', 'right', 'behind', 'around'] },
         distance: { type: 'string', enum: ['near', 'mid', 'far'] },

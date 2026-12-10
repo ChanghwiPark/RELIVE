@@ -1055,12 +1055,33 @@ const ReliveAppInner: React.FC = () => {
           const matching = orbRef.cues.find((c) => c.soundKey === result.suggestPreviewCue!.soundKey);
           if (matching) {
             cueId = matching.id;
+            // Refine the saved cue's bespoke sfxPrompt & spatial whenever the user adjusts it in conversation!
+            if (result.suggestPreviewCue.sfxPrompt || result.suggestPreviewCue.spatial) {
+              nextOrbs = nextOrbs.map((o) =>
+                o.id === targetOrbId
+                  ? {
+                      ...o,
+                      cues: o.cues.map((c) =>
+                        c.id === matching.id
+                          ? {
+                              ...c,
+                              label: result.suggestPreviewCue!.label || c.label,
+                              sfxPrompt: result.suggestPreviewCue!.sfxPrompt || c.sfxPrompt,
+                              spatial: result.suggestPreviewCue!.spatial || c.spatial,
+                            }
+                          : c
+                      ),
+                    }
+                  : o
+              );
+            }
           } else {
             const addedCue: SensoryCue = {
               id: uid('cue'),
               category: 'sound',
               label: result.suggestPreviewCue.label,
               soundKey: result.suggestPreviewCue.soundKey,
+              sfxPrompt: result.suggestPreviewCue.sfxPrompt,
               bridgeTag: result.suggestPreviewCue.soundKey,
               spatial: result.suggestPreviewCue.spatial,
               isMainTrigger: true,
@@ -1075,6 +1096,7 @@ const ReliveAppInner: React.FC = () => {
           orbId: targetOrbId || '',
           label: result.suggestPreviewCue.label,
           soundKey: result.suggestPreviewCue.soundKey,
+          sfxPrompt: result.suggestPreviewCue.sfxPrompt,
           spatial: result.suggestPreviewCue.spatial || { direction: 'around', distance: 'mid', volume: 0.72, role: 'main' },
         };
       }
@@ -1225,6 +1247,7 @@ const ReliveAppInner: React.FC = () => {
               category: 'sound',
               label: soundPreview.label,
               soundKey: soundPreview.soundKey,
+              sfxPrompt: soundPreview.sfxPrompt,
               spatial: soundPreview.spatial,
               source: 'user',
             },

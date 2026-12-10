@@ -20,8 +20,10 @@ export interface SensoryCue {
   label: string;
   /** Nuanced user phrasing, e.g. "멀리서 잔잔하게, 왼쪽 창문 쪽" */
   detail?: string;
-  /** Semantic sound key for procedural / ElevenLabs mapping, e.g. "rain", "cafe", "wind", "footsteps", "clock", "cicada", "subway", "ocean", "fireplace", "birds", "custom" */
+  /** Semantic sound key for procedural fallback / bridge matching, e.g. "rain", "cafe", "wind", ... */
   soundKey?: string;
+  /** Bespoke, delicate English acoustic prompt crafted & refined from conversation for ElevenLabs SFX + procedural sculpting */
+  sfxPrompt?: string;
   /** Common-sense bridge tag: if two adjacent memories share the same bridgeTag, that sound persists seamlessly */
   bridgeTag?: string;
   spatial?: SoundSpatial;
@@ -93,6 +95,7 @@ export interface ChatMessage {
     orbId: string;
     label: string;
     soundKey: string;
+    sfxPrompt?: string;
     spatial: SoundSpatial;
     accepted?: boolean;
   };

@@ -36,6 +36,7 @@ export interface AiTurnResult {
   suggestPreviewCue?: {
     label: string;
     soundKey: string;
+    sfxPrompt?: string;
     spatial: SoundSpatial;
   };
   suggestJourneyReady?: boolean;

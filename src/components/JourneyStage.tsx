@@ -413,9 +413,27 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
 
       await soundscapeEngine.init(false);
       if (isAborted()) return;
-      // Start the continuous emotional film-score BGM immediately so Stage 3 NEVER opens in stark silence!
-      await soundscapeEngine.startJourneyScore('intro', 2.4);
-      if (isAborted()) return;
+      // Stage 3 Layer 1: Optional BGM score (OFF by default — controlled in Modality Lab)
+      if (config.soundscape.bgmEnabled) {
+        await soundscapeEngine.startJourneyScore('intro', 2.4, config.soundscape.bgmVolume ?? 0.75);
+        if (isAborted()) return;
+      }
+
+      // Stage 3 Layer 3: Narration helper respecting Modality Lab narrationEnabled + narrationVolume
+      const speakJourneyLine = async (line: string) => {
+        if (config.soundscape.narrationEnabled === false) {
+          await waitSafe(1700);
+          return;
+        }
+        const scaledConfig: ModalityConfig = {
+          ...config,
+          narration: {
+            ...config.narration,
+            volume: Math.max(0, Math.min(1, config.narration.volume * (config.soundscape.narrationVolume ?? 1.0))),
+          },
+        };
+        await narrationEngine.speak(line, scaledConfig, locale);
+      };
 
       // 1. Intro: "천천히 눈을 감아 주세요" while crafting the cohesive storyline script in the background
       const storylinePromise =
@@ -427,7 +445,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
       setCaption(t.journey.closeEyesGuide);
       hapticEngine.trigger('slow-breath', config);
       soundscapeEngine.duckJourneyScore(true);
-      await narrationEngine.speak(t.journey.closeEyesGuide, config, locale);
+      await speakJourneyLine(t.journey.closeEyesGuide);
       if (isAborted()) return;
       soundscapeEngine.duckJourneyScore(false);
       if (!(await waitSafe(2200))) return;
@@ -487,7 +505,7 @@ export const JourneyStage: React.FC<JourneyStageProps> = ({
             bridgeKey: incomingBridge?.bridgeKey,
             fadeSec: orb.valence === 'pain' ? 2.4 : 3.4,
           }),
-          narrationEngine.speak(sceneNarration, config, locale),
+          speakJourneyLine(sceneNarration),
         ]);
         if (isAborted()) return;
         soundscapeEngine.duckJourneyScore(false);

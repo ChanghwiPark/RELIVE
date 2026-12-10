@@ -41,6 +41,15 @@ export interface ModalityConfig {
     elevenLabsDurationSec: number;
     masterVolume: number;
     spatialEnabled: boolean;
+    /** Stage 3 Layer 1: Optional evolving ambient BGM score (OFF by default) */
+    bgmEnabled: boolean;
+    bgmVolume: number;
+    /** Stage 3 Layer 2 (Main): Conversational bespoke spatial ambient soundscape */
+    ambientEnabled: boolean;
+    ambientVolume: number;
+    /** Stage 3 Layer 3: Guide narration voice */
+    narrationEnabled: boolean;
+    narrationVolume: number;
     /** Duration (s) for painful memories — intentionally brief & hazy */
     painSceneDurationSec: number;
     /** Duration (s) for good memories — intentionally longer & warm */
@@ -121,6 +130,12 @@ export const DEFAULT_MODALITY_CONFIG: ModalityConfig = {
     elevenLabsDurationSec: 8,
     masterVolume: 0.85,
     spatialEnabled: true,
+    bgmEnabled: false,
+    bgmVolume: 0.75,
+    ambientEnabled: true,
+    ambientVolume: 0.95,
+    narrationEnabled: true,
+    narrationVolume: 1.0,
     painSceneDurationSec: 12,
     goodSceneDurationSec: 26,
     jCutOverlapSec: 3.5,

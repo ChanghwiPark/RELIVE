@@ -107,6 +107,7 @@ class SoundscapeEngine {
   } | null = null;
   private pointTimers: number[] = [];
   private elevenLabsQuotaExhausted = false;
+  private isNarrationDucked = false;
 
   async init(requestMic = true): Promise<{ audioReady: boolean; micGranted: boolean }> {
     if (!this.ctx) {
@@ -306,12 +307,35 @@ class SoundscapeEngine {
     return { filter, gain, panner };
   }
 
+  private hashPrompt(str: string): string {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
   /**
    * Fetch or retrieve cached ElevenLabs sound effect buffer.
+   * Uses the bespoke conversational `customPrompt` (sfxPrompt) whenever provided
+   * so sounds are delicately crafted through dialogue instead of recycling static presets.
    */
-  private async fetchElevenLabsBuffer(soundKey: string, label: string, durationSec: number): Promise<AudioBuffer | null> {
+  private async fetchElevenLabsBuffer(
+    soundKey: string,
+    label: string,
+    durationSec: number,
+    customPrompt?: string
+  ): Promise<AudioBuffer | null> {
     if (!this.ctx) return null;
-    const cacheKey = `el_sfx_${soundKey}_${durationSec}`;
+    const bespoke = (customPrompt || '').trim();
+    const prompt =
+      bespoke ||
+      ELEVENLABS_SFX_PROMPTS[soundKey] ||
+      `Subtle gentle ambient sound of ${label}, calm atmospheric background texture, soft and natural, no voices`;
+    const cacheKey = bespoke
+      ? `el_sfx_bespoke_${this.hashPrompt(bespoke)}_${durationSec}`
+      : `el_sfx_${soundKey}_${durationSec}`;
     try {
       const cached = await getCachedSfx(cacheKey);
       if (cached) {
@@ -323,13 +347,9 @@ class SoundscapeEngine {
 
     if (this.elevenLabsQuotaExhausted) return null;
 
-    const prompt =
-      ELEVENLABS_SFX_PROMPTS[soundKey] ||
-      `Subtle gentle ambient sound of ${label}, calm atmospheric background texture, soft and natural`;
-
     try {
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 3800);
+      const timeoutId = window.setTimeout(() => controller.abort(), 6500);
       const res = await fetch('/api/sfx', {
         method: 'POST',
         headers: buildApiHeaders({ 'Content-Type': 'application/json' }),
@@ -722,8 +742,22 @@ class SoundscapeEngine {
     };
   }
 
+  private sculptCutoffFromNuance(baseCutoff: number, nuanceText?: string): number {
+    const t = (nuanceText || '').toLowerCase();
+    if (!t) return baseCutoff;
+    let hz = baseCutoff;
+    if (/muffled|glass|window|indoor|behind|through|먹먹|창문|유리|실내|너머/.test(t)) {
+      hz = Math.min(hz, 1250);
+    } else if (/cold|crisp|dawn|winter|clear|차가|새벽|겨울|맑/.test(t)) {
+      hz = Math.max(hz, 3900);
+    } else if (/heavy|dense|humid|thick|장마|습|무거/.test(t)) {
+      hz = Math.min(hz, 1750);
+    }
+    return hz;
+  }
+
   /**
-   * Starts a sound channel (either ElevenLabs SFX buffer or procedural synth).
+   * Starts a sound channel (either bespoke ElevenLabs SFX buffer or acoustically sculpted procedural synth).
    */
   private async startChannel(
     id: string,
@@ -731,7 +765,15 @@ class SoundscapeEngine {
     label: string,
     spatial: SoundSpatial,
     config: ModalityConfig,
-    options?: { fadeInSec?: number; startMuffled?: boolean; bridgeKey?: string; warmthHz?: number }
+    options?: {
+      fadeInSec?: number;
+      startMuffled?: boolean;
+      bridgeKey?: string;
+      warmthHz?: number;
+      sfxPrompt?: string;
+      detail?: string;
+      applyAmbientMixer?: boolean;
+    }
   ): Promise<ActiveChannel> {
     await this.init(false);
     const ctx = this.ctx!;
@@ -739,7 +781,10 @@ class SoundscapeEngine {
       await ctx.resume().catch(() => {});
     }
 
-    const baseCutoff = options?.warmthHz ?? 3200;
+    const baseCutoff = this.sculptCutoffFromNuance(
+      options?.warmthHz ?? 3200,
+      `${options?.sfxPrompt || ''} ${options?.detail || ''} ${label}`
+    );
     const { filter, gain, panner } = this.createSpatialRig(spatial, config.soundscape.spatialEnabled, baseCutoff);
     if (options?.startMuffled) {
       filter.frequency.value = 340;
@@ -749,7 +794,12 @@ class SoundscapeEngine {
     let usedElevenLabs = false;
 
     if (config.soundscape.provider !== 'procedural') {
-      const buf = await this.fetchElevenLabsBuffer(soundKey, label, config.soundscape.elevenLabsDurationSec);
+      const buf = await this.fetchElevenLabsBuffer(
+        soundKey,
+        label,
+        config.soundscape.elevenLabsDurationSec,
+        options?.sfxPrompt
+      );
       if (buf) {
         const src = ctx.createBufferSource();
         src.buffer = buf;
@@ -770,9 +820,15 @@ class SoundscapeEngine {
       stopFn = this.attachProceduralSource(soundKey, filter);
     }
 
-    // Healthy, clearly audible target gain: procedural bandpass sources need clean makeup gain to match SFX presence on laptop speakers
+    // Healthy, clearly audible target gain scaled by Layer 2 Ambient mixer when in Stage 3
     const makeup = usedElevenLabs ? 1.35 : 2.65;
-    const targetGain = Math.max(0.42, Math.min(2.4, spatial.volume * makeup));
+    const ambientMult =
+      options?.applyAmbientMixer === false
+        ? 1.0
+        : config.soundscape.ambientEnabled === false
+          ? 0.0001
+          : Math.max(0.0001, config.soundscape.ambientVolume ?? 0.95);
+    const targetGain = Math.max(0.0001, Math.min(2.4, spatial.volume * makeup * ambientMult));
     this.rampGain(gain, targetGain, options?.fadeInSec ?? 2.2);
 
     const channel: ActiveChannel = {
@@ -817,6 +873,9 @@ class SoundscapeEngine {
 
     const ch = await this.startChannel(`preview_${cue.id}`, soundKey, cue.label, spatial, config, {
       fadeInSec: 0.7,
+      sfxPrompt: cue.sfxPrompt,
+      detail: cue.detail,
+      applyAmbientMixer: false,
     });
     if (token !== this.previewSeq) {
       ch.stop();
@@ -921,22 +980,44 @@ class SoundscapeEngine {
     const pointCues = soundCues.filter((c) => c.spatial?.role === 'point');
     const hasExplicitSounds = soundCues.length > 0 || Boolean(orb.audio && orb.audio.confirmed !== false);
 
-    // Ensure the continuous emotional Stage 3 film-score BGM is ALWAYS present and morphs to this scene's mood!
+    // Stage 3 Layer 1: Optional BGM score (OFF by default — controlled in Modality Lab)
     const fadeSec = options?.fadeSec ?? 2.6;
     if (!options?.isJCutPreEntry) {
-      if (!this.journeyScore) {
-        await this.startJourneyScore(orb.valence === 'pain' ? 'pain' : 'good', fadeSec);
+      if (config.soundscape.bgmEnabled) {
+        const bgmVol = Math.max(0, Math.min(1, config.soundscape.bgmVolume ?? 0.75));
+        if (!this.journeyScore) {
+          await this.startJourneyScore(orb.valence === 'pain' ? 'pain' : 'good', fadeSec, bgmVol);
+        }
+        this.morphJourneyScore(orb.valence === 'pain' ? 'pain' : 'good', {
+          boostForQuietScene: !hasExplicitSounds,
+          fadeSec,
+          volumeScale: bgmVol,
+        });
+      } else if (this.journeyScore) {
+        this.stopJourneyScore(1.2);
       }
-      this.morphJourneyScore(orb.valence === 'pain' ? 'pain' : 'good', {
-        boostForQuietScene: !hasExplicitSounds,
-        fadeSec,
-      });
     }
 
-    // Layer explicit user-mentioned sounds cleanly on top of the zero-noise musical score
-    const effectiveMain = mainCues;
+    // Stage 3 Layer 2 (Main): Conversational bespoke spatial soundscape
+    // If BGM is OFF and a memory has no explicit sound cue yet, gently craft a subtle scene-matched ambient bed from its title/summary
+    const effectiveMain: SensoryCue[] =
+      config.soundscape.ambientEnabled === false
+        ? []
+        : mainCues.length > 0
+          ? mainCues
+          : [
+              {
+                id: `auto_atmo_${orb.id}`,
+                category: 'sound',
+                label: orb.title,
+                soundKey: inferSoundKeyFromText(`${orb.title} ${orb.summary}`) || 'room',
+                sfxPrompt: `Delicate quiet natural ambience matching this memory: ${orb.title}${orb.summary ? `, ${orb.summary}` : ''}, soft atmospheric stillness, no voices, no music`,
+                spatial: { direction: 'around', distance: 'far', volume: 0.48, role: 'ambient' },
+                source: 'user',
+              },
+            ];
 
-    const duckMult = this.journeyScore?.isDucked ? 0.36 : 1;
+    const duckMult = this.isNarrationDucked ? 0.36 : 1;
 
     // 1. Fade out previous channels EXCEPT any shared common-sense bridge channel OR pre-entered channels for THIS orb!
     if (!options?.isJCutPreEntry) {
@@ -1005,12 +1086,15 @@ class SoundscapeEngine {
         startMuffled: Boolean(options?.isJCutPreEntry || orb.valence === 'pain'),
         bridgeKey,
         warmthHz: atmo.filterWarmthHz,
+        sfxPrompt: cue.sfxPrompt,
+        detail: cue.detail,
+        applyAmbientMixer: true,
       });
 
       // Open up filter once full scene arrives (and keep gain gently ducked if narration is currently speaking)
       if (!options?.isJCutPreEntry) {
         this.rampFilter(ch.filter, atmo.filterWarmthHz, fadeSec * 1.1);
-        if (this.journeyScore?.isDucked) {
+        if (this.isNarrationDucked) {
           this.rampGain(ch.gain, Math.max(0.0001, ch.targetGain * 0.36), Math.min(0.6, fadeSec));
         }
       }
@@ -1019,7 +1103,7 @@ class SoundscapeEngine {
     }
 
     // 3. Schedule occasional point sounds + user's confirmed trimmed recording (only on full entry)
-    if (!options?.isJCutPreEntry) {
+    if (!options?.isJCutPreEntry && config.soundscape.ambientEnabled !== false) {
       pointCues.forEach((pc, idx) => {
         const schedulePoint = () => {
           const sk = pc.soundKey || inferSoundKeyFromText(pc.label) || 'chime';
@@ -1028,7 +1112,7 @@ class SoundscapeEngine {
             distance: 'mid',
             volume: 0.42,
             role: 'point',
-          }, config, { fadeInSec: 0.9 }).then((ptCh) => {
+          }, config, { fadeInSec: 0.9, sfxPrompt: pc.sfxPrompt, detail: pc.detail, applyAmbientMixer: true }).then((ptCh) => {
             window.setTimeout(() => {
               this.rampGain(ptCh.gain, 0.0001, 1.1);
               window.setTimeout(() => ptCh.stop(), 1200);
@@ -1284,9 +1368,9 @@ class SoundscapeEngine {
    * Stage 3 Continuous Emotional Film-Score BGM (zero-noise felt-pad + sparse delicate felt-piano notes).
    * Guarantees Stage 3 is NEVER stark silence—even during intro or on memories with no explicit sound cues!
    */
-  async startJourneyScore(mood: 'intro' | 'pain' | 'good' = 'intro', fadeSec = 2.6) {
+  async startJourneyScore(mood: 'intro' | 'pain' | 'good' = 'intro', fadeSec = 2.6, volumeScale = 0.75) {
     if (this.journeyScore && !this.journeyScore.stopped) {
-      this.morphJourneyScore(mood, { fadeSec });
+      this.morphJourneyScore(mood, { fadeSec, volumeScale });
       return;
     }
     await this.init(false);
@@ -1385,7 +1469,8 @@ class SoundscapeEngine {
       });
     });
 
-    const baseGain = mood === 'good' ? 0.135 : mood === 'pain' ? 0.105 : 0.11;
+    const rawBase = mood === 'good' ? 0.14 : mood === 'pain' ? 0.11 : 0.115;
+    const baseGain = Math.max(0.0001, rawBase * Math.max(0, Math.min(1, volumeScale)));
     const scoreObj = {
       gain: scoreGain,
       filter: lp,
@@ -1506,7 +1591,7 @@ class SoundscapeEngine {
 
   morphJourneyScore(
     mood: 'intro' | 'pain' | 'good',
-    options?: { boostForQuietScene?: boolean; fadeSec?: number }
+    options?: { boostForQuietScene?: boolean; fadeSec?: number; volumeScale?: number }
   ) {
     const score = this.journeyScore;
     if (!score || score.stopped || !this.ctx) return;
@@ -1533,20 +1618,22 @@ class SoundscapeEngine {
     const targetFilterHz = mood === 'good' ? 760 : mood === 'pain' ? 440 : 520;
     this.rampFilter(score.filter, targetFilterHz, fadeSec);
 
-    const rawGain = mood === 'good' ? 0.135 : mood === 'pain' ? 0.105 : 0.11;
-    const finalGain = options?.boostForQuietScene ? rawGain * 1.18 : rawGain;
+    const volScale = typeof options?.volumeScale === 'number' ? Math.max(0, Math.min(1, options.volumeScale)) : 0.75;
+    const rawGain = (mood === 'good' ? 0.14 : mood === 'pain' ? 0.11 : 0.115) * volScale;
+    const finalGain = Math.max(0.0001, options?.boostForQuietScene ? rawGain * 1.18 : rawGain);
     score.baseGain = finalGain;
     // CRITICAL: Never override active voice-priority ducking while narration is speaking!
-    const appliedGain = score.isDucked ? finalGain * 0.2 : finalGain;
+    const appliedGain = score.isDucked || this.isNarrationDucked ? finalGain * 0.2 : finalGain;
     this.rampGain(score.gain, appliedGain, fadeSec);
   }
 
   /**
    * Voice-Priority Ducking for Stage 3 Narration:
-   * Smoothly dips BOTH the BGM score (to 20%) AND ambient soundscape channels (to 36%)
+   * Smoothly dips BOTH Layer 1 BGM (to 20%) AND Layer 2 spatial ambient channels (to 36%)
    * while the guide voice speaks so narration is always 100% clear, then swells them back warmly.
    */
   duckJourneyScore(ducked: boolean) {
+    this.isNarrationDucked = ducked;
     if (this.journeyScore && !this.journeyScore.stopped) {
       this.journeyScore.isDucked = ducked;
       const target = ducked ? this.journeyScore.baseGain * 0.2 : this.journeyScore.baseGain;
