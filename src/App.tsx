@@ -776,8 +776,22 @@ const ReliveAppInner: React.FC = () => {
     speakAi(promptText);
   };
 
+  const lastSubmittedTurnRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+
   // Send user speech/text message
   const handleSendMessage = async (text: string) => {
+    const cleanText = text.trim();
+    if (!cleanText) return;
+    const nowTs = Date.now();
+    // Guard against duplicate submits (Korean IME double-Enter, rapid double-click, or echo)
+    if (
+      lastSubmittedTurnRef.current.text === cleanText &&
+      nowTs - lastSubmittedTurnRef.current.at < 2500
+    ) {
+      return;
+    }
+    lastSubmittedTurnRef.current = { text: cleanText, at: nowTs };
+
     // Always read latest session from ref so rapid turns, barge-ins, or photo/audio uploads NEVER lose prior context!
     const baseSession = currentSessionRef.current;
     if (!baseSession) return;
@@ -808,6 +822,8 @@ const ReliveAppInner: React.FC = () => {
     const mySpeechToken = ++speechTurnSeqRef.current;
     const isTurnAudioDead = () => aiInterruptedRef.current || speechTurnSeqRef.current !== mySpeechToken;
     aiInterruptedRef.current = false;
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
     sentenceSpeakerRef.current?.cancel();
     sentenceSpeakerRef.current = null;
     narrationEngine.stop();
@@ -978,30 +994,40 @@ const ReliveAppInner: React.FC = () => {
         });
       }
 
-      // Apply natural verbal sound adjustments (e.g., "더 조용했어", "더 멀리서", "왼쪽에서") if user is reacting to a preview
+      // Apply natural verbal sound adjustments (e.g., "더 조용했어", "더 부드럽게", "더 멀리서", "왼쪽에서") if user is reacting to a preview
       const lastPreviewMsg = [...withUser.messages].reverse().find((m) => m.soundPreview);
-      if (lastPreviewMsg?.soundPreview && targetOrbId) {
+      if (lastPreviewMsg?.soundPreview) {
         const prevSp = lastPreviewMsg.soundPreview.spatial;
         const patch: Partial<SoundSpatial> = {};
-        if (/조용|작게|약하게|부드럽|quieter|softer/.test(text)) {
-          patch.volume = Math.max(0.15, Number((prevSp.volume - 0.22).toFixed(2)));
-        } else if (/크게|세게|선명|louder|stronger/.test(text)) {
-          patch.volume = Math.min(1, Number((prevSp.volume + 0.22).toFixed(2)));
+        if (/조용|잔잔|은은|작게|약하게|부드럽|부드러|quieter|softer|gentler/i.test(text)) {
+          patch.volume = Math.max(0.18, Number((prevSp.volume - 0.18).toFixed(2)));
+        } else if (/크게|세게|강하게|선명|louder|stronger/i.test(text)) {
+          patch.volume = Math.min(1, Number((prevSp.volume + 0.2).toFixed(2)));
         }
-        if (/멀리|저 멀리|먼|아득|far|distant/.test(text)) patch.distance = 'far';
-        else if (/가까|바로 옆|앞에서|near|close/.test(text)) patch.distance = 'near';
-        if (/왼쪽|좌측|left/.test(text)) patch.direction = 'left';
-        else if (/오른쪽|우측|right/.test(text)) patch.direction = 'right';
-        else if (/뒤|등 뒤|behind/.test(text)) patch.direction = 'behind';
+        if (/멀리|저 멀리|먼|아득|far|distant/i.test(text)) patch.distance = 'far';
+        else if (/가까|바로 옆|앞에서|near|close/i.test(text)) patch.distance = 'near';
+        if (/왼쪽|좌측|left/i.test(text)) patch.direction = 'left';
+        else if (/오른쪽|우측|right/i.test(text)) patch.direction = 'right';
+        else if (/뒤|등 뒤|behind/i.test(text)) patch.direction = 'behind';
 
-        if (Object.keys(patch).length > 0) {
+        const isTextureAdjust =
+          /부드럽|부드러|잔잔|은은|먹먹|맑게|차갑|차가|따뜻|천천히|느리게|빠르게|유리|창문|조정|바꿔|다듬|softer|gentler|muffled|clearer|slower/i.test(
+            text
+          );
+
+        if (Object.keys(patch).length > 0 || isTextureAdjust) {
           const mergedSpatial = { ...prevSp, ...patch };
+          const refinedPrompt =
+            result.suggestPreviewCue?.sfxPrompt ||
+            `${lastPreviewMsg.soundPreview.sfxPrompt || `Gentle ambient ${lastPreviewMsg.soundPreview.soundKey} sound`}, refined to feel softer and match: ${text}`;
           nextOrbs = nextOrbs.map((o) =>
             o.id === lastPreviewMsg.soundPreview!.orbId
               ? {
                   ...o,
                   cues: o.cues.map((c) =>
-                    c.id === lastPreviewMsg.soundPreview!.cueId ? { ...c, spatial: mergedSpatial } : c
+                    c.id === lastPreviewMsg.soundPreview!.cueId
+                      ? { ...c, spatial: mergedSpatial, sfxPrompt: refinedPrompt }
+                      : c
                   ),
                 }
               : o
@@ -1010,22 +1036,24 @@ const ReliveAppInner: React.FC = () => {
             result.suggestPreviewCue = {
               label: lastPreviewMsg.soundPreview.label,
               soundKey: lastPreviewMsg.soundPreview.soundKey,
+              sfxPrompt: refinedPrompt,
               spatial: mergedSpatial,
             };
           } else {
             result.suggestPreviewCue = {
               ...result.suggestPreviewCue,
+              sfxPrompt: refinedPrompt,
               spatial: { ...result.suggestPreviewCue.spatial, ...patch },
             };
           }
         }
       }
 
-      // Safety net: if AI explicitly promised to play a sound in its spoken reply ("들려드릴게요", "이런 느낌이었나요")
-      // but omitted suggestPreviewCue in JSON, infer the soundKey automatically so the promised sound ALWAYS plays!
+      // Safety net: if AI explicitly promised to play or adjust a sound in its spoken reply
+      // but omitted suggestPreviewCue in JSON, infer the soundKey automatically so the sound ALWAYS plays!
       if (
         !result.suggestPreviewCue &&
-        /들려드릴|들려 드릴|들어보실|들어 보실|들어보시겠|재생해|이런 느낌이었나요|이런 소리였나요|play a .*sound|feel like this/i.test(
+        /들려드릴|들려 드릴|들어보실|들어 보실|들어보시겠|재생해|조정되|조정해|조절해|다듬어|바꿔.*볼|이런 느낌이었나요|이런 소리였나요|이제 비슷한가요|play a .*sound|feel like this|adjusted/i.test(
           result.reply
         )
       ) {

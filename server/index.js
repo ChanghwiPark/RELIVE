@@ -308,7 +308,7 @@ function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = 
   );
   const isAdjustingSound =
     lastTurnPreviewedSound &&
-    /조용|잔잔|작게|크게|세게|약하게|멀리|가까|왼쪽|오른쪽|뒤에서|앞에서|좀\s*더|조금\s*더|덜|quieter|softer|louder|stronger|farther|closer|left|right|more|less/i.test(
+    /조용|잔잔|부드럽|부드러|은은|작게|크게|세게|약하게|강하게|먹먹|맑게|차갑|차가|따뜻|천천히|느리게|빠르게|멀리|가까|왼쪽|오른쪽|뒤에서|앞에서|유리|창문|좀\s*더|조금\s*더|덜|바꿔|조정|다듬|다시|quieter|softer|gentler|louder|stronger|muffled|clearer|slower|farther|closer|left|right|more|less/i.test(
       userText
     );
   const isConfirmingSound =
@@ -388,7 +388,7 @@ function buildAntiRepetitionChecklist({ relationshipLabel, focusedOrbId, orbs = 
 
   if (isAdjustingSound) {
     lines.push(
-      '- PROACTIVE SOUND ADJUST: The user is tweaking the previewed sound—IMMEDIATELY update "suggestPreviewCue" with the adjusted distance/volume/direction so it re-plays now, and ask briefly ("조금 더 잔잔하게 바꿔 들려드릴게요. 이제 비슷한가요?").'
+      '- PROACTIVE SOUND ADJUST: The user is tweaking the previewed sound—IMMEDIATELY rewrite "suggestPreviewCue.sfxPrompt" and update "suggestPreviewCue.spatial" so the app plays the adjusted sound right now! NEVER ask "어느 정도 조정되었는지" without playing it; say briefly "조금 더 부드럽게 다듬어서 다시 들려드릴게요. 이제 비슷한가요?".'
     );
   } else if (isConfirmingSound) {
     if (!hasNonSoundCue) {

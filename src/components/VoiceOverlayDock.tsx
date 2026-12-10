@@ -92,6 +92,8 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [inputText, setInputText] = useState('');
   const lastKeystrokeAtRef = useRef<number>(0);
+  const textSubmitLockRef = useRef<boolean>(false);
+  const imeComposingRef = useRef<boolean>(false);
   const [talkOverlayVisible, setTalkOverlayVisible] = useState(!initialOverlayDismissed);
   const [userDismissedOverlay, setUserDismissedOverlay] = useState(Boolean(initialOverlayDismissed));
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
@@ -917,11 +919,17 @@ const stopListening = async (shouldSubmit = true) => {
 
 const handleSubmitText = async (e: React.FormEvent) => {
   e.preventDefault();
+  if (textSubmitLockRef.current || imeComposingRef.current) return;
   const val = inputText.trim();
   if (!val || isThinking) return;
-  if (listeningRef.current) await stopListening(false);
+  textSubmitLockRef.current = true;
   setInputText('');
-  await dispatchSpokenTurn(val);
+  try {
+    if (listeningRef.current) await stopListening(false);
+    await dispatchSpokenTurn(val);
+  } finally {
+    textSubmitLockRef.current = false;
+  }
 };
 
 const handlePreviewToggle = async (
@@ -1233,6 +1241,17 @@ return (
             autoFocus
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
+            onCompositionStart={() => {
+              imeComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              imeComposingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.nativeEvent.isComposing || imeComposingRef.current)) {
+                e.preventDefault();
+              }
+            }}
             placeholder={t.workspace.inputPlaceholder}
             style={{
               flex: 1,
