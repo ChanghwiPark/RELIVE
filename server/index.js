@@ -1614,14 +1614,14 @@ app.post('/api/stt', async (req, res) => {
     const segments = Array.isArray(data.segments) ? data.segments : [];
 
     // Filter each segment by Whisper's acoustic confidence metrics:
-    // Keyboard clicks / room thumps typically have high no_speech_prob (>0.45), low avg_logprob (<-0.95), or high compression_ratio (>2.4)
+    // Room noise / breathing / speaker tail typically have high no_speech_prob (>0.35), low avg_logprob (<-0.82), or high compression_ratio (>2.2)
     const validSegments =
       segments.length > 0
         ? segments.filter((s) => {
           const noSpeech = Number(s.no_speech_prob) || 0;
           const logProb = typeof s.avg_logprob === 'number' ? s.avg_logprob : 0;
           const compRatio = Number(s.compression_ratio) || 1;
-          return noSpeech <= 0.45 && logProb >= -0.95 && compRatio <= 2.4;
+          return noSpeech <= 0.35 && logProb >= -0.82 && compRatio <= 2.2;
         })
         : [];
 
@@ -1651,18 +1651,18 @@ app.post('/api/stt', async (req, res) => {
       .trim();
 
     const normalized = cleanedText.replace(/[.!?,~…\s]+/g, ' ').trim();
-    const noisyShortArtifactRe = /^(감사합니다|고맙습니다|안녕하세요|수고하셨습니다|죄송합니다|음+|어+|아+|으+|흐+|하+|hmm+|uh+|um+|oh+)$/i;
-    const validOneCharKo = /^(응|네|예|어|음|아니)$/i;
+    const noisyShortArtifactRe = /^(감사합니다|고맙습니다|안녕하세요|수고하셨습니다|죄송합니다|잘\s*부탁드립니다|다음\s*시간에|좋아요|thank you|thanks|you|bye|음+|어+|아+|으+|흐+|하+|hmm+|uh+|um+|oh+)$/i;
+    const validOneCharKo = /^(응|네|예|아니)$/i;
 
     if (!normalized || hallucinationRe.test(normalized)) {
       return res.json({ text: '' });
     }
-    // Reject common Whisper click-hallucination greetings/fillers unless very high acoustic speech certainty
-    if (noisyShortArtifactRe.test(normalized) && (avgNoSpeech > 0.22 || avgLogProb < -0.55)) {
+    // Reject common Whisper silence/click-hallucination greetings/fillers unless very high acoustic speech certainty
+    if (noisyShortArtifactRe.test(normalized) && (avgNoSpeech > 0.14 || avgLogProb < -0.45)) {
       return res.json({ text: '' });
     }
     // Reject single-character random glyphs unless it's a high-confidence valid Korean yes/no
-    if (normalized.length < 2 && !(validOneCharKo.test(normalized) && avgNoSpeech < 0.2 && avgLogProb > -0.5)) {
+    if (normalized.length < 2 && !(validOneCharKo.test(normalized) && avgNoSpeech < 0.15 && avgLogProb > -0.42)) {
       return res.json({ text: '' });
     }
     res.json({ text: cleanedText });

@@ -378,10 +378,16 @@ useEffect(() => {
     if (!liveMode || realtimeActive) return;
     if (isTransitioning || isAiSpeaking || isThinking || transcribing || Boolean(previewingSoundLabel) || listeningRef.current) return;
 
+    if (showKeyboard) {
+      if (listeningRef.current) void stopListening(false);
+      return;
+    }
+
     const timer = window.setTimeout(() => {
       if (
         liveMode &&
         !realtimeActive &&
+        !showKeyboard &&
         !isTransitioning &&
         !isAiSpeaking &&
         !isThinking &&
@@ -391,11 +397,11 @@ useEffect(() => {
       ) {
         startListening();
       }
-    }, 180);
+    }, 550);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveMode, realtimeActive, relationshipSet, isTransitioning, isAiSpeaking, isThinking, transcribing, previewingSoundLabel]);
+  }, [liveMode, realtimeActive, showKeyboard, relationshipSet, isTransitioning, isAiSpeaking, isThinking, transcribing, previewingSoundLabel]);
 
 // Barge-In Monitor (Option 1 & Baseline): ALWAYS active whenever AI is speaking so the user can interrupt naturally at any moment!
 useEffect(() => {
@@ -733,11 +739,13 @@ const startListening = async (fromBargeIn = false) => {
       const clickMinBin = Math.min(freqData.length - 1, Math.floor(3600 / binHz));
       const clickMaxBin = Math.min(freqData.length - 1, Math.ceil(9500 / binHz));
 
-      const BASE_RMS_THRESHOLD = 0.016;
-      const MIN_SPEECH_MS = 140;
+      const BASE_RMS_THRESHOLD = 0.028;
+      const MIN_SPEECH_MS = 280;
+      const CALIBRATION_MS = 350;
       const SILENCE_MS = Math.max(450, config.voicePipeline?.turnSilenceMs || 680);
-      let noiseFloorRms = 0.006;
-      lastVadTickRef.current = performance.now();
+      let noiseFloorRms = 0.008;
+      const vadStartAt = performance.now();
+      lastVadTickRef.current = vadStartAt;
 
       const pollVad = () => {
         if (!listeningRef.current) return;
@@ -746,7 +754,7 @@ const startListening = async (fromBargeIn = false) => {
         lastVadTickRef.current = now;
 
         // Suppress transient keyboard sounds while actively pressing keys
-        const recentKeystroke = now - lastKeystrokeAtRef.current < 240;
+        const recentKeystroke = now - lastKeystrokeAtRef.current < 320;
 
         analyser.getByteTimeDomainData(data);
         let sumSq = 0;
@@ -765,13 +773,20 @@ const startListening = async (fromBargeIn = false) => {
         for (let i = clickMinBin; i <= clickMaxBin; i++) clickSum += freqData[i];
         const clickAvg = clickSum / Math.max(1, clickMaxBin - clickMinBin + 1);
 
-        const adaptiveThreshold = Math.max(BASE_RMS_THRESHOLD, noiseFloorRms * 2.25);
+        // Initial 350ms room noise & speaker-tail calibration so silence/reverb NEVER false-triggers a turn
+        if (now - vadStartAt < CALIBRATION_MS) {
+          noiseFloorRms = Math.max(noiseFloorRms, rms * 0.9);
+          vadRafRef.current = requestAnimationFrame(pollVad);
+          return;
+        }
+
+        const adaptiveThreshold = Math.max(BASE_RMS_THRESHOLD, noiseFloorRms * 2.65);
         // Human speech has sustained energy in 260–2800Hz dominating over high-frequency click energy (>3.6kHz)
         const isSpeechFrame =
           !recentKeystroke &&
           rms > adaptiveThreshold &&
-          voiceAvg > 14 &&
-          voiceAvg > clickAvg * 1.25;
+          voiceAvg > 22 &&
+          voiceAvg > clickAvg * 1.4;
 
         const normAmp = isSpeechFrame ? Math.min(1, rms / 0.11) : 0;
         setVoiceAmp((prev) => prev * 0.65 + normAmp * 0.35);
