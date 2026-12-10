@@ -139,6 +139,7 @@ const ReliveAppInner: React.FC = () => {
   const [previewingSoundLabel, setPreviewingSoundLabel] = useState<string | null>(null);
   const [isResting, setIsResting] = useState(false);
   const [isQuittingFade, setIsQuittingFade] = useState(false);
+  const [openWorkspaceInMapView, setOpenWorkspaceInMapView] = useState(false);
   const [labOpen, setLabOpen] = useState(false);
   const [generatingAbstractForId, setGeneratingAbstractForId] = useState<string | null>(null);
   const [bannerToast, setBannerToast] = useState<string | null>(null);
@@ -686,6 +687,7 @@ const ReliveAppInner: React.FC = () => {
 
   // Create fresh session & initialize audio + mic with one click
   const handleStartFresh = async () => {
+    setOpenWorkspaceInMapView(false);
     const { micGranted } = await soundscapeEngine.init(true);
     if (!micGranted) showToast(t.start.permissionDenied);
 
@@ -1951,6 +1953,7 @@ const ReliveAppInner: React.FC = () => {
           />
 
           <VoiceOverlayDock
+            key={currentSession.id}
             relationshipSet={Boolean(currentSession.relationshipLabel)}
             onSelectRelationship={handleSelectRelationship}
             focusedOrb={focusedOrb}
@@ -1963,6 +1966,7 @@ const ReliveAppInner: React.FC = () => {
             realtimeUserTalking={realtimeUserTalking}
             realtimeUserTranscript={realtimeUserTranscript}
             previewingSoundLabel={previewingSoundLabel}
+            initialOverlayDismissed={openWorkspaceInMapView}
             config={config}
             onInterruptAi={handleInterruptAi}
             onTranscribingChange={setIsTranscribing}
@@ -2007,24 +2011,15 @@ const ReliveAppInner: React.FC = () => {
       {screen === 'archive' && (
         <ArchiveScreen
           sessions={sessions}
-          onOpenForEdit={async (s) => {
+          onOpenForEdit={(s) => {
             soundscapeEngine.init(false).catch(() => {});
+            narrationEngine.stop();
+            soundscapeEngine.stopPreview();
+            setOpenWorkspaceInMapView(true);
+            currentSessionRef.current = s;
             setCurrentSession(s);
-            setFocusedOrbId(s.orbs[0]?.id || null);
+            setFocusedOrbId(null);
             setScreen('workspace');
-            const lastAi = [...s.messages].reverse().find((m) => m.role === 'ai');
-            if (lastAi?.text) {
-              const spoken = await localizeSpokenPrompt(lastAi.text, locale);
-              if (spoken && spoken !== lastAi.text) {
-                const updatedSess = {
-                  ...s,
-                  messages: s.messages.map((m) => (m.id === lastAi.id ? { ...m, text: spoken } : m)),
-                };
-                currentSessionRef.current = updatedSess;
-                setCurrentSession(updatedSess);
-              }
-              speakAi(spoken || lastAi.text);
-            }
           }}
           onOpenForJourney={(s) => handleStartJourney(s)}
           onDeleteSession={async (id) => {

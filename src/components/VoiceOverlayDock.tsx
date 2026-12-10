@@ -31,6 +31,7 @@ interface VoiceOverlayDockProps {
   realtimeUserTalking?: boolean;
   realtimeUserTranscript?: string;
   previewingSoundLabel?: string | null;
+  initialOverlayDismissed?: boolean;
   config: ModalityConfig;
   onInterruptAi?: () => void;
   onTranscribingChange?: (transcribing: boolean) => void;
@@ -69,6 +70,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   realtimeUserTalking = false,
   realtimeUserTranscript = '',
   previewingSoundLabel,
+  initialOverlayDismissed = false,
   config,
   onInterruptAi,
   onTranscribingChange,
@@ -78,7 +80,7 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   onUpdateCueSpatial,
 }) => {
   const { t, locale } = useI18n();
-  const [liveMode, setLiveMode] = useState(true);
+  const [liveMode, setLiveMode] = useState(!initialOverlayDismissed);
   const [listening, setListening] = useState(false);
   const [userTalking, setUserTalking] = useState(false);
   const [voiceAmp, setVoiceAmp] = useState(0);
@@ -90,8 +92,8 @@ export const VoiceOverlayDock: React.FC<VoiceOverlayDockProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [inputText, setInputText] = useState('');
   const lastKeystrokeAtRef = useRef<number>(0);
-  const [talkOverlayVisible, setTalkOverlayVisible] = useState(true);
-  const [userDismissedOverlay, setUserDismissedOverlay] = useState(false);
+  const [talkOverlayVisible, setTalkOverlayVisible] = useState(!initialOverlayDismissed);
+  const [userDismissedOverlay, setUserDismissedOverlay] = useState(Boolean(initialOverlayDismissed));
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
 
   const recognitionRef = useRef<unknown>(null);
